@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/KeelMatrix.ParquetPrune/KeelMatrix.ParquetPrune.csproj" />
+  <Project Path="tests/Projection.Tests/Projection.Tests.csproj" />
+</Solution>

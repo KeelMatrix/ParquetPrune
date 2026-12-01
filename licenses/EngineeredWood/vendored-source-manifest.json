@@ -1,0 +1,92 @@
+[
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/ColumnChunk.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/ColumnChunk.cs",
+    "bytes": 1366
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/ColumnIndex.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/ColumnIndex.cs",
+    "bytes": 2445
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/ColumnMetaData.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/ColumnMetaData.cs",
+    "bytes": 3487
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/ColumnOrder.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/ColumnOrder.cs",
+    "bytes": 3326
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/FileMetaData.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/FileMetaData.cs",
+    "bytes": 1435
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/KeyValue.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/KeyValue.cs",
+    "bytes": 347
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/LogicalType.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/LogicalType.cs",
+    "bytes": 3005
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/OffsetIndex.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/OffsetIndex.cs",
+    "bytes": 937
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/PageEncodingStats.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/PageEncodingStats.cs",
+    "bytes": 1516
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/PageLocation.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/PageLocation.cs",
+    "bytes": 765
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/RowGroup.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/RowGroup.cs",
+    "bytes": 1119
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/SchemaElement.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/SchemaElement.cs",
+    "bytes": 1613
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/SortingColumn.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/SortingColumn.cs",
+    "bytes": 382
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/Metadata/Statistics.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/Metadata/Statistics.cs",
+    "bytes": 1999
+  },
+  {
+    "path": "src/EngineeredWood.Core/Compression/CompressionCodec.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Core/Compression/CompressionCodec.cs",
+    "bytes": 979
+  },
+  {
+    "path": "src/EngineeredWood.Core/Encodings/Varint.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Core/Encodings/Varint.cs",
+    "bytes": 4029
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/ParquetEnums.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/ParquetEnums.cs",
+    "bytes": 5342
+  },
+  {
+    "path": "src/EngineeredWood.Parquet/Parquet/ParquetFormatException.cs",
+    "url": "https://raw.githubusercontent.com/clast-project/engineered-wood/8b0fe5ea246cc6cede41c6a87730b343b9777f55/src/EngineeredWood.Parquet/Parquet/ParquetFormatException.cs",
+    "bytes": 559
+  }
+]

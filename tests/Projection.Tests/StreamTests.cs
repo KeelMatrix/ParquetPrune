@@ -1,0 +1,105 @@
+using KeelMatrix.ParquetPrune;
+
+internal sealed class ObservedStream : MemoryStream
+{
+    internal int Writes { get; private set; }
+    internal Action<int>? OnWrite { get; init; }
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
+    {
+        OnWrite?.Invoke(++Writes);
+        return base.WriteAsync(data, token);
+    }
+}
+
+internal sealed class SourceStream(byte[] data, bool seek = true, bool read = true) : MemoryStream(data, false)
+{
+    public override bool CanSeek => seek;
+    public override bool CanRead => read;
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) =>
+        base.ReadAsync(buffer[..Math.Min(buffer.Length, 7)], token);
+}
+
+internal sealed class DestinationStream(bool seek, bool write) : MemoryStream
+{
+    public override bool CanSeek => seek;
+    public override bool CanWrite => write;
+}
+
+internal static class StreamTests
+{
+    internal static async Task Run()
+    {
+        const string fixtures = "tests/Fixtures";
+        var data = File.ReadAllBytes(Path.Combine(fixtures, "uncompressed.parquet"));
+        using var shortReads = new SourceStream(data);
+        shortReads.Position = 23;
+        using var output = new ObservedStream();
+        var result = await ParquetPruner.PruneAsync(shortReads, output, ["name", "id"]);
+        Assert(result == new ParquetPruneResult(3, 1, 2, 2, data.Length, output.Length) && output.Position == output.Length);
+        foreach (string[] selection in new string[][] { [], ["id", "id"], ["ID"], [""], [null!], ["MissingSensitiveValue"], new string[1025] })
+        {
+            using var destination = new ObservedStream();
+            var error = await Throws<ArgumentException>(() => ParquetPruner.PruneAsync(shortReads, destination, selection));
+            Assert(!error.Message.Contains("MissingSensitiveValue", StringComparison.Ordinal) && destination.Writes == 0);
+        }
+        foreach (var file in Directory.EnumerateFiles(fixtures, "*.parquet"))
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            if (name.StartsWith("empty-", StringComparison.Ordinal) || name.StartsWith("removed-", StringComparison.Ordinal) || name == "uncompressed") continue;
+            using var input = File.OpenRead(file);
+            using var destination = new ObservedStream();
+            var error = await Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, destination, ["id"]));
+            Assert(Enum.IsDefined(error.Error) && error.InnerException == null && error.Message.Length < 100 && destination.Writes == 0);
+        }
+        using var empty = new ObservedStream();
+        foreach (var pair in new[] { (false, true), (true, false) })
+        {
+            using var input = new SourceStream(data, pair.Item1, pair.Item2);
+            await Throws<ArgumentException>(() => ParquetPruner.PruneAsync(input, empty, ["id"]));
+            using var dest = new DestinationStream(pair.Item1, pair.Item2);
+            await Throws<ArgumentException>(() => ParquetPruner.PruneAsync(shortReads, dest, ["id"]));
+        }
+        await Throws<ArgumentException>(() => ParquetPruner.PruneAsync(empty, empty, ["id"]));
+        await Throws<ArgumentException>(() => ParquetPruner.PruneAsync(shortReads, output, ["id"]));
+        using var cancel = new CancellationTokenSource();
+        using var cancelled = new ObservedStream { OnWrite = n => { if (n == 2) cancel.Cancel(); } };
+        var aborted = await Throws<OperationCanceledException>(() => ParquetPruner.PruneAsync(shortReads, cancelled, ["id"], cancel.Token));
+        Assert(aborted.CancellationToken == cancel.Token && cancelled.Length > 0 && cancelled.CanWrite && shortReads.CanRead);
+        await Throws<OperationCanceledException>(() => ParquetPruner.PruneAsync(shortReads, empty, ["id"], cancel.Token));
+        Assert(empty.Writes == 0);
+        using var broken = new ObservedStream { OnWrite = n => { if (n == 2) throw new IOException("test write failure"); } };
+        var io = await Throws<IOException>(() => ParquetPruner.PruneAsync(shortReads, broken, ["id"]));
+        Assert(io.Message == "test write failure" && broken.Length > 0 && broken.CanWrite && shortReads.CanRead);
+
+        var random = new Random(713);
+        int refused = 0, accepted = 0;
+        foreach (var seed in new[] { "uncompressed", "removed-temporal-decimal-arrow" })
+        {
+            byte[] original = File.ReadAllBytes(Path.Combine(fixtures, seed + ".parquet"));
+            int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(original.AsSpan(original.Length - 8));
+            for (int i = 0; i < 512; i++)
+            {
+                var changed = original.ToArray();
+                int index = random.Next(changed.Length - 8 - length, changed.Length - 8);
+                changed[index] ^= (byte)(1 << random.Next(8));
+                using var input = new MemoryStream(changed);
+                using var dest = new ObservedStream();
+                try { await ParquetPruner.PruneAsync(input, dest, ["id"]); accepted++; }
+                catch (ParquetPruneException) { Assert(dest.Writes == 0); refused++; }
+                catch (ArgumentException) { Assert(dest.Writes == 0); refused++; }
+            }
+        }
+        Console.WriteLine($"Stream contracts passed. Footer corpus: {refused} refusals, {accepted} admitted.");
+    }
+
+    internal static void Assert(bool condition)
+    {
+        if (!condition) throw new InvalidDataException("Test assertion failed.");
+    }
+    internal static async Task<T> Throws<T>(Func<Task> run) where T : Exception
+    {
+        try { await run(); }
+        catch (T error) { return error; }
+        throw new InvalidDataException("Missing expected " + typeof(T).Name);
+    }
+}

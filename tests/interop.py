@@ -1,0 +1,222 @@
+"""Compare projection results with released readers. Run from the repository root."""
+import argparse
+import datetime
+import decimal
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests/Fixtures"
+COMPATIBILITY = ROOT / "tests/Compatibility"
+RUNNER = ROOT / "tests/Projection.Tests/bin/Release/net10.0/Projection.Tests.dll"
+
+
+def run(*args, timeout=90):
+    command = ["dotnet", str(RUNNER), *map(str, args)]
+    result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=timeout,
+                            env={**os.environ, "DOTNET_GCHeapHardLimit": "20000000"})
+    if result.returncode:
+        raise RuntimeError(f"{args[0]} {args[1]} failed\n{result.stdout}\n{result.stderr}")
+    return result.stdout.strip()
+
+
+def chunk_digest(stream, metadata):
+    start = metadata.dictionary_page_offset if metadata.has_dictionary_page else metadata.data_page_offset
+    stream.seek(start)
+    remaining = metadata.total_compressed_size
+    digest = hashlib.sha256()
+    while remaining:
+        block = stream.read(min(remaining, 65536))
+        if not block:
+            raise EOFError("Chunk ended early")
+        digest.update(block)
+        remaining -= len(block)
+    return digest.hexdigest()
+
+
+def same_values(left, right):
+    for a, b in zip(left.to_pylist(), right.to_pylist(), strict=True):
+        if isinstance(a, float) and isinstance(b, float):
+            if struct.pack("!d", a) != struct.pack("!d", b):
+                return False
+        elif a != b:
+            return False
+    return True
+
+
+def check(source, output, names, hashes=None):
+    measure = json.loads(run("project", source, output, *reversed(names), timeout=240))
+    before, after = pq.ParquetFile(source), pq.ParquetFile(output)
+    expected = [n for n in before.schema_arrow.names if n in names]
+    assert after.schema_arrow.names == expected
+    assert before.num_row_groups == after.num_row_groups
+    assert before.metadata.num_rows == after.metadata.num_rows
+    assert after.metadata.created_by == "KeelMatrix.ParquetPrune 0.1.0" and not after.metadata.metadata
+    comparisons = 0
+    with source.open("rb") as a, output.open("rb") as b:
+        for g in range(after.num_row_groups):
+            left = before.read_row_group(g, columns=expected)
+            right = after.read_row_group(g)
+            assert left.schema.equals(right.schema) and left.num_rows == right.num_rows
+            for i, name in enumerate(expected):
+                original_index = before.schema_arrow.names.index(name)
+                original = before.metadata.row_group(g).column(original_index)
+                projected = after.metadata.row_group(g).column(i)
+                assert same_values(left[name], right[name])
+                assert original.total_compressed_size == projected.total_compressed_size
+                assert original.compression == projected.compression
+                assert original.encodings == projected.encodings
+                assert not projected.has_column_index and not projected.has_offset_index
+                if original.is_stats_set:
+                    assert projected.is_stats_set
+                    for key, value in original.statistics.to_dict().items():
+                        other = projected.statistics.to_dict()[key]
+                        if isinstance(value, float):
+                            assert struct.pack("!d", value) == struct.pack("!d", other)
+                        else:
+                            assert value == other
+                else:
+                    assert not projected.is_stats_set
+                actual = chunk_digest(b, projected)
+                assert actual == chunk_digest(a, original)
+                if hashes is not None:
+                    assert actual == hashes[g, name]
+                comparisons += 1
+    cells = int(run("compare", source, output, *names, timeout=240))
+    assert cells == before.metadata.num_rows * len(names)
+    return comparisons, cells, measure
+
+
+def standard(directory):
+    historical = json.loads((COMPATIBILITY / "chunk-hashes.json").read_text())
+    cases = sorted({r["fixture"] for r in historical} | {"empty-no-rowgroups"})
+    counts = [0, 0]
+    for name in cases:
+        source = FIXTURES / (name + ".parquet")
+        if not source.exists():
+            source = COMPATIBILITY / source.name
+        hashes = {(r["rowgroup"], r["column"]): r["sha256"] for r in historical if r["fixture"] == name}
+        keep = list(dict.fromkeys(column for _, column in hashes)) or ["id"]
+        chunks, cells, _ = check(source, directory / (name + ".out"), keep, hashes)
+        counts[0] += chunks
+        counts[1] += cells
+    assert counts == [len(historical), 600105], counts
+    print(f"Historical output controls: {counts[0]} chunk hashes, {counts[1]} decoded cells", flush=True)
+
+    types = [pa.bool_(), pa.int8(), pa.uint8(), pa.int16(), pa.uint16(), pa.int32(), pa.uint32(),
+             pa.int64(), pa.uint64(), pa.float32(), pa.float64(), pa.string(), pa.binary(), pa.binary(4)]
+    cols = {}
+    for i, typ in enumerate(types):
+        if pa.types.is_floating(typ):
+            values = [-0.0, 0.0, float("nan"), math.inf, -math.inf, None]
+        elif pa.types.is_integer(typ):
+            values = [0, 1, 2, None]
+        elif pa.types.is_boolean(typ):
+            values = [True, False, None]
+        elif pa.types.is_string(typ):
+            values = ["", "é", "e\u0301", None]
+        else:
+            values = [b"abcd", b"\0\0\0\0", None]
+        cols[f"f{i}"] = pa.array((values * 24)[:24], type=typ)
+    table = pa.table(cols)
+    for codec in ["NONE", "snappy", "gzip", "zstd"]:
+        for page in ["1.0", "2.0"]:
+            src = directory / f"{codec}-{page}.parquet"
+            pq.write_table(table, src, compression=codec, data_page_version=page,
+                           use_dictionary=page == "1.0", column_encoding={"f0": "PLAIN"} if page == "2.0" else None,
+                           store_schema=True, row_group_size=7, write_page_index=True)
+            check(src, directory / "out.parquet", list(cols))
+    keep = pa.array([1, 2, 3])
+    removed = {"decimal": pa.array([decimal.Decimal("2.00")] * 3),
+               "date": pa.array([datetime.date(2025, 1, 1)] * 3),
+               "time": pa.array([datetime.time(2, 15)] * 3),
+               "stamp": pa.array([datetime.datetime(2025, 1, 1)] * 3),
+               "duration": pa.array([1, 2, 3], type=pa.duration("us"))}
+    for name, column in removed.items():
+        src = directory / (name + ".parquet")
+        pq.write_table(pa.table({"id": keep, name: column}), src)
+        check(src, directory / "out.parquet", ["id"])
+        run("refuse", src, "UnsupportedProfile", name)
+    src = directory / "int96.parquet"
+    pq.write_table(pa.table({"id": keep, "old": removed["stamp"]}), src, use_deprecated_int96_timestamps=True)
+    check(src, directory / "out.parquet", ["id"])
+    run("refuse", src, "UnsupportedProfile", "old")
+    for key in ["pandas", "avro.schema", "custom-sensitive-marker"]:
+        table = pa.table({"id": keep}).replace_schema_metadata({key: "sensitive-test-value"})
+        pq.write_table(table, src)
+        run("refuse", src, "UnsupportedProfile", "id")
+    for typ in [pa.list_(pa.int32()), pa.struct([("nested", pa.int32())])]:
+        pq.write_table(pa.table({"id": keep, "drop": pa.nulls(3, typ)}), src)
+        run("refuse", src, "UnsupportedProfile", "id")
+    for codec in ["brotli", "lz4"]:
+        pq.write_table(pa.table({"id": keep}), src, compression=codec)
+        run("refuse", src, "UnsupportedProfile", "id")
+    f = pa.field("id", pa.int64(), metadata={"ARROW:extension:name": "sensitive-test"})
+    pq.write_table(pa.Table.from_arrays([keep], schema=pa.schema([f])), src)
+    run("refuse", src, "UnsupportedProfile", "id")
+    print("Scalar, codec, page, omitted-column and metadata cases passed", flush=True)
+
+
+def limits(directory):
+    for columns, groups, allowed in [(1024, 16, True), (1025, 1, False), (1024, 17, False),
+                                     (1, 4096, True), (1, 4097, False)]:
+        src = directory / "wide.parquet"
+        sample = pa.array(range(groups), type=pa.int64())
+        pq.write_table(pa.table({f"c{i}": sample for i in range(columns)}), src, row_group_size=1, compression="zstd")
+        if allowed:
+            # Reading 4096 independent groups is covered by the library projection and reader footer.
+            out = directory / "thin.parquet"
+            m = json.loads(run("project", src, out, "c0"))
+            assert pq.read_table(out).column(0).combine_chunks().equals(sample)
+            assert pq.ParquetFile(out).num_row_groups == groups
+            print(f"{columns} columns x {groups} groups; footer={pq.ParquetFile(src).metadata.serialized_size}; {m}", flush=True)
+        else:
+            run("refuse", src, "LimitExceeded", "c0")
+    for n in [4096, 4097]:
+        src = directory / "names.parquet"
+        pq.write_table(pa.table({"x"*n: [1], "id": [2]}), src)
+        if n == 4096:
+            check(src, directory / "out.parquet", ["id"])
+        else:
+            run("refuse", src, "LimitExceeded", "id")
+
+
+def large(directory):
+    source = directory / "large.parquet"
+    output = directory / "large-out.parquet"
+    batch = pa.table({"id": pa.array(range(4096)), "payload": pa.repeat(b"j" * 4096, 4096)})
+    with pq.ParquetWriter(source, batch.schema, compression="NONE", use_dictionary=False, write_statistics=False) as writer:
+        for _ in range(64):
+            writer.write_table(batch)
+    assert source.stat().st_size >= 1 << 30
+    measurement = json.loads(run("project", source, output, "payload", timeout=240))
+    before, after = pq.ParquetFile(source), pq.ParquetFile(output)
+    assert after.schema_arrow.names == ["payload"] and after.metadata.num_rows == 64 * 4096
+    with source.open("rb") as a, output.open("rb") as b:
+        for i in range(64):
+            assert chunk_digest(a, before.metadata.row_group(i).column(1)) == chunk_digest(b, after.metadata.row_group(i).column(0))
+    print(f"Large-file projection (64 retained chunk hashes): {measurement}", flush=True)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run this test suite with Python assertions enabled.")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("suite", choices=["standard", "limits", "large", "all"])
+    options = parser.parse_args()
+    if pa.__version__ != "26.0.1":
+        raise RuntimeError("Install pyarrow==26.0.1 for interoperability verification.")
+    with tempfile.TemporaryDirectory() as work:
+        for suite in [standard, limits, large]:
+            if options.suite in ("all", suite.__name__):
+                suite(Path(work))

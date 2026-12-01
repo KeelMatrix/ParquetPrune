@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>KeelMatrix.ParquetPrune</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>KeelMatrix</Authors>
+    <Description>Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation.</Description>
+    <RepositoryUrl>https://github.com/KeelMatrix/ParquetPrune</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
+    <PackageLicenseExpression>MIT AND Apache-2.0</PackageLicenseExpression>
+    <PackageTags>parquet;column-projection;column-pruning;data-engineering;dotnet;keelmatrix-public-product;keelmatrix-primary</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon Condition="'$(LocalIconlessPack)' != 'true'">icon.png</PackageIcon>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Projection.Tests" />
+    <PackageReference Include="Apache.Arrow" Version="[23.0.0]" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.100" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" PrivateAssets="all" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+    <None Include="../../licenses/EngineeredWood/LICENSE" Pack="true" PackagePath="licenses/EngineeredWood/" />
+    <None Include="$(MSBuildProjectDirectory)/../../icon.png" Pack="true" PackagePath="/" Link="icon.png" Condition="'$(LocalIconlessPack)' != 'true'" />
+  </ItemGroup>
+</Project>

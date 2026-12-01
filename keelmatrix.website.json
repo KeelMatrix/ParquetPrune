@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "packages": {
+    "KeelMatrix.ParquetPrune": { "visibility": "public-product", "role": "primary" }
+  }
+}

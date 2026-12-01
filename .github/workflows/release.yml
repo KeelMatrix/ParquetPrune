@@ -1,0 +1,70 @@
+name: Release package
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  KEELMATRIX_NO_TELEMETRY: "1"
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    container: ${{ matrix.os == 'ubuntu-24.04' && 'python:3.13-trixie' || '' }}
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - if: runner.os != 'Linux'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pyarrow==26.0.1
+      - shell: bash
+        run: python build/validate.py --release-tag "$RELEASE_TAG"
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/packages/
+          if-no-files-found: error
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: packages
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: NuGet/login@ebc737b6fc418a6ca0073cf116ec8dc156d8b81e # v1
+        id: login
+        with:
+          user: dmitriyzen
+      - name: Publish the validated package and symbols
+        shell: bash
+        env:
+          NUGET_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          dotnet nuget push "packages/KeelMatrix.ParquetPrune.${RELEASE_TAG#v}.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_KEY"

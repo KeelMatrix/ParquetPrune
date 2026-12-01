@@ -1,0 +1,41 @@
+name: Validate package
+on:
+  workflow_dispatch:
+    inputs:
+      local_iconless:
+        type: boolean
+        default: false
+        description: Validate a development archive without the package icon
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    container: ${{ matrix.os == 'ubuntu-24.04' && 'python:3.13-trixie' || '' }}
+    env:
+      KEELMATRIX_NO_TELEMETRY: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - if: runner.os != 'Linux'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pyarrow==26.0.1
+      - if: inputs.local_iconless
+        run: python build/validate.py --local-iconless
+      - if: ${{ !inputs.local_iconless }}
+        run: python build/validate.py
