@@ -12,6 +12,12 @@ if (args.Length == 0)
     await FileLimitTests.Run();
     await SideEffectTests.Run();
 }
+else if (args[0] == "footer")
+    await FooterAdmissionTests.Run();
+else if (args[0] == "writer-controls")
+    await WriterFooterTests.Prepare(args[1], args[2]);
+else if (args[0] == "check-footer")
+    WriterFooterTests.CheckProjection(args[1], args[2], args[3]);
 else if (args[0] == "symbols")
 {
     try { PackageSymbols.Verify(args[1], args[2]); }

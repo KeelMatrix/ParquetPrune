@@ -8,7 +8,7 @@ Create a standalone Parquet file containing selected columns by copying their co
 dotnet add package KeelMatrix.ParquetPrune --version 0.1.0
 ```
 
-The library targets .NET 10. Give it a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
+The library targets .NET 10. Give it a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks comparable footer statistics and the space required for page headers in every column. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
 
 ## Quick Start
 
@@ -33,7 +33,7 @@ Reading the result with PyArrow yields the rows below.
 
 Supply separate backing storage, a readable seekable source containing a complete file at offset zero, and an empty writable seekable destination positioned at zero. Keep the source stable and grant the operation exclusive access to both positions. It reads the magic bytes, footer and selected compressed chunks, leaves both streams open, and finishes at the end of the destination.
 
-Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) � [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
+Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) · [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
 
 ## Privacy and security
 
@@ -41,7 +41,7 @@ The operation uses caller-supplied streams and memory. The caller controls all s
 
 ## Development
 
-The interoperability suite checks retained chunk hashes and decoded values with PyArrow and Parquet.Net. [Build and test instructions](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
+The interoperability suite checks retained chunk hashes and decoded values with PyArrow and Parquet.Net. It also compares PyArrow equality filters with filtering fully decoded rows. [Build and test instructions](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
 
 ## License
 

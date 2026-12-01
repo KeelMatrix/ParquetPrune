@@ -4,17 +4,18 @@ using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
 using KeelMatrix.ParquetPrune;
 
-internal static class FooterAdmissionTests
+internal static partial class FooterAdmissionTests
 {
     // Two fields and two groups let the same declaration be checked in either selection.
     // The page bytes are opaque to admission. Interoperability tests check real pages.
+    private const int ControlSize = 64;
     private sealed record FooterCase(
         PhysicalType Type = PhysicalType.Int64, FieldRepetitionType? Repetition = FieldRepetitionType.Optional,
         int? Width = null, Statistics? Stats = null, int Rows = 2, Encoding[]? Encodings = null,
         PageEncodingStats[]? Pages = null, bool Dictionary = false, long? RawTotal = null,
         bool OmitCompressedTotal = false, long? CompressedTotal = null, short? LastOrdinal = 1, int Children = 2, int? LeafChildren = null,
         ColumnOrder[]? Orders = null, bool Nested = false, int Stored = 64, long? SubjectRaw = null,
-        long ControlRaw = 8, CompressionCodec Codec = CompressionCodec.Uncompressed, int DictionaryBytes = 13,
+        long ControlRaw = ControlSize, CompressionCodec Codec = CompressionCodec.Uncompressed, int DictionaryBytes = 13, bool EmptyDataPage = false,
         LogicalType? Modern = null, ConvertedType? Legacy = null, int? Scale = null, int? Precision = null)
     {
         public byte[] File()
@@ -35,13 +36,17 @@ internal static class FooterAdmissionTests
             });
             schema.Add(new() { Name = "control", Type = PhysicalType.Int32, RepetitionType = FieldRepetitionType.Required });
             List<RowGroup> groups = [];
+            int nextOffset = 4;
             for (int g = 0; g < 2; g++)
             {
                 List<ColumnChunk> columns = [];
                 for (int i = 0; i < 2; i++)
                 {
-                    int start = 4 + g * (Stored + 8) + i * Stored;
                     bool subject = i == 0;
+                    bool target = g == 1 && subject;
+                    int size = target ? Stored : ControlSize;
+                    int start = nextOffset;
+                    nextOffset += size;
                     columns.Add(new ColumnChunk
                     {
                         FileOffset = 0,
@@ -49,14 +54,14 @@ internal static class FooterAdmissionTests
                         {
                             Type = subject ? Type : PhysicalType.Int32,
                             NumValues = Rows,
-                            TotalCompressedSize = subject ? Stored : 8,
-                            TotalUncompressedSize = g == 0 ? (subject ? Stored : 8) : (subject ? SubjectRaw ?? Stored : ControlRaw),
-                            Encodings = g == 1 && subject ? Encodings ?? [Encoding.Plain] : [Encoding.Plain],
+                            TotalCompressedSize = size,
+                            TotalUncompressedSize = g == 0 ? size : (subject ? SubjectRaw ?? Stored : ControlRaw),
+                            Encodings = target ? Encodings ?? [Encoding.Plain] : [Encoding.Plain],
                             PathInSchema = [subject ? "subject" : "control"],
-                            DictionaryPageOffset = g == 1 && subject && Dictionary ? start : null,
-                            DataPageOffset = g == 1 && subject && Dictionary ? (Rows == 0 ? 0 : start + DictionaryBytes) : start,
-                            Statistics = g == 1 && subject ? Stats : null,
-                            EncodingStats = g == 1 && subject ? Pages : null,
+                            DictionaryPageOffset = target && Dictionary ? start : null,
+                            DataPageOffset = target && Dictionary ? (Rows == 0 && !EmptyDataPage ? 0 : start + DictionaryBytes) : start,
+                            Statistics = target ? Stats : null,
+                            EncodingStats = target ? Pages : null,
                             Codec = subject ? Codec : CompressionCodec.Uncompressed
                         }
                     });
@@ -65,8 +70,8 @@ internal static class FooterAdmissionTests
                 {
                     Columns = columns,
                     NumRows = Rows,
-                    TotalByteSize = g == 0 ? Stored + 8 : RawTotal ?? checked((SubjectRaw ?? Stored) + ControlRaw),
-                    TotalCompressedSize = OmitCompressedTotal ? null : g == 0 ? Stored + 8 : CompressedTotal ?? Stored + 8,
+                    TotalByteSize = g == 0 ? 2 * ControlSize : RawTotal ?? checked((SubjectRaw ?? Stored) + ControlRaw),
+                    TotalCompressedSize = OmitCompressedTotal ? null : g == 0 ? 2 * ControlSize : CompressedTotal ?? Stored + ControlSize,
                     Ordinal = g == 1 ? LastOrdinal : (short)0
                 });
             }
@@ -78,7 +83,7 @@ internal static class FooterAdmissionTests
                 RowGroups = groups,
                 ColumnOrders = Orders
             });
-            int footerStart = 4 + 2 * (Stored + 8);
+            int footerStart = nextOffset;
             var file = new byte[footerStart + footer.Length + 8];
             "PAR1"u8.CopyTo(file);
             footer.CopyTo(file, footerStart);
@@ -120,15 +125,18 @@ internal static class FooterAdmissionTests
             var stats = subject ? test.Stats : null;
             var pages = subject ? test.Pages : null;
             StreamTests.Assert(group.Ordinal == test.LastOrdinal && group.TotalByteSize == (subject ? test.SubjectRaw ?? test.Stored : test.ControlRaw)
-                && group.TotalCompressedSize == (subject ? test.Stored : 8) && column.Codec == (subject ? test.Codec : CompressionCodec.Uncompressed)
-                && (column.Statistics is null) == (stats is null) && column.Statistics?.NullCount == stats?.NullCount
-                && column.Statistics?.DistinctCount == stats?.DistinctCount && column.Statistics?.NanCount == stats?.NanCount
-                && column.Statistics?.IsMinValueExact == stats?.IsMinValueExact && column.Statistics?.IsMaxValueExact == stats?.IsMaxValueExact
-                && SameBytes(column.Statistics?.Min, stats?.Min) && SameBytes(column.Statistics?.Max, stats?.Max)
-                && SameBytes(column.Statistics?.MinValue, stats?.MinValue) && SameBytes(column.Statistics?.MaxValue, stats?.MaxValue)
+                && group.TotalCompressedSize == (subject ? test.Stored : ControlSize) && column.Codec == (subject ? test.Codec : CompressionCodec.Uncompressed)
+                && SameStatistics(column.Statistics, stats)
                 && (column.EncodingStats is null ? pages is null : pages != null && column.EncodingStats.SequenceEqual(pages)));
         }
     }
+
+    internal static bool SameStatistics(Statistics? actual, Statistics? expected) =>
+        (actual == null) == (expected == null) && actual?.NullCount == expected?.NullCount &&
+        actual?.DistinctCount == expected?.DistinctCount && actual?.NanCount == expected?.NanCount &&
+        actual?.IsMinValueExact == expected?.IsMinValueExact && actual?.IsMaxValueExact == expected?.IsMaxValueExact &&
+        SameBytes(actual?.Min, expected?.Min) && SameBytes(actual?.Max, expected?.Max) &&
+        SameBytes(actual?.MinValue, expected?.MinValue) && SameBytes(actual?.MaxValue, expected?.MaxValue);
 
     private static bool SameBytes(byte[]? actual, byte[]? expected) =>
         actual is null ? expected is null : expected != null && actual.AsSpan().SequenceEqual(expected);
@@ -176,14 +184,14 @@ internal static class FooterAdmissionTests
         await Check(basis with { Stats = new() { Min = BitConverter.GetBytes(1L), Max = BitConverter.GetBytes(-1L) } }, invalid);
         await Check(basis with { Stats = new() { NullCount = 2, MinValue = new byte[8] } }, invalid);
         await Check(basis with { Type = PhysicalType.Float, Stats = new() { NanCount = 0, Min = BitConverter.GetBytes(float.NaN) } }, invalid);
-        foreach (long total in new long[] { 71, 73 })
+        foreach (long total in new long[] { 127, 129 })
         {
             await Check(basis with { RawTotal = total }, invalid);
             await Check(basis with { CompressedTotal = total }, invalid);
         }
         await Check(basis with { OmitCompressedTotal = true, LastOrdinal = null });
-        await Check(basis with { Codec = CompressionCodec.Snappy, SubjectRaw = long.MaxValue - 8, RawTotal = long.MaxValue });
-        await Check(basis with { Codec = CompressionCodec.Snappy, SubjectRaw = long.MaxValue - 7, RawTotal = long.MaxValue }, invalid);
+        await Check(basis with { Codec = CompressionCodec.Snappy, SubjectRaw = long.MaxValue - ControlSize, RawTotal = long.MaxValue });
+        await Check(basis with { Codec = CompressionCodec.Snappy, SubjectRaw = long.MaxValue - ControlSize + 1, RawTotal = long.MaxValue }, invalid);
         foreach (short ordinal in new short[] { -1, 0, 2 }) await Check(basis with { LastOrdinal = ordinal }, invalid);
         await Check(basis with { Children = 1 }, invalid);
         await Check(basis with { Children = 3 }, invalid);
@@ -237,6 +245,8 @@ internal static class FooterAdmissionTests
         await CheckAnnotationsAndDomains(basis);
         await CheckCardinality(basis);
         await CheckByteBudgets(basis);
+        await CheckRequiredHeaders(basis);
+        await CheckScalarBounds(basis);
         await CheckColumnOrderMembers();
         Console.WriteLine("Kept and dropped footer checks passed for annotations, statistics, byte totals and page counts.");
     }
@@ -509,7 +519,7 @@ internal static class FooterAdmissionTests
             {
                 var field = basis with { OmitCompressedTotal = omit, SubjectRaw = basis.Stored + delta };
                 await Check(field, delta == 0 ? null : invalid);
-                await Check(field with { ControlRaw = 8 - delta }, delta == 0 ? null : invalid);
+                await Check(field with { ControlRaw = ControlSize - delta }, delta == 0 ? null : invalid);
                 foreach (var codec in new[] { CompressionCodec.Snappy, CompressionCodec.Gzip, CompressionCodec.Zstd })
                     await Check(field with { Codec = codec });
             }
@@ -549,6 +559,67 @@ internal static class FooterAdmissionTests
                 Stored = bytes,
                 Pages = [new(PageType.DictionaryPage, Encoding.Plain, 1)]
             }, bytes < 13 ? invalid : null);
+    }
+
+    private static async Task CheckRequiredHeaders(FooterCase basis)
+    {
+        const ParquetPruneError invalid = ParquetPruneError.InvalidFile;
+        foreach (var codec in new[] { CompressionCodec.Snappy, CompressionCodec.Gzip, CompressionCodec.Zstd })
+        {
+            var field = basis with { Codec = codec, Stored = 64 };
+            foreach (int bytes in new[] { 0, 16, 17, 18, 61 })
+                await Check(field with { SubjectRaw = bytes }, bytes < 17 ? invalid : null);
+            foreach (int bytes in new[] { 16, 17, 18 })
+                await Check(field with { Stored = bytes, SubjectRaw = 61 }, bytes < 17 ? invalid : null);
+        }
+        basis = basis with { Codec = CompressionCodec.Snappy };
+        foreach (var (page, dataFloor) in new (PageType?, int)[] { (null, 17), (PageType.DataPage, 17), (PageType.DataPageV2, 21) })
+            foreach (bool dictionary in new[] { false, true })
+            {
+                List<PageEncodingStats> entries = [];
+                if (dictionary) entries.Add(new(PageType.DictionaryPage, Encoding.Plain, 1));
+                if (page.HasValue) entries.Add(new(page.Value, Encoding.Plain, 1));
+                var field = basis with { Dictionary = dictionary, Pages = page.HasValue ? entries.ToArray() : null };
+                int both = dataFloor + (dictionary ? 13 : 0);
+                foreach (int delta in new[] { -1, 0, 1 })
+                {
+                    var expected = delta < 0 ? invalid : (ParquetPruneError?)null;
+                    await Check(field with { SubjectRaw = both + delta }, expected);
+                    await Check(field with { SubjectRaw = 64, Stored = both + delta }, expected);
+                    if (dictionary)
+                    {
+                        await Check(field with { DictionaryBytes = 13 + delta }, expected);
+                        await Check(field with { DictionaryBytes = 30, Stored = 30 + dataFloor + delta }, expected);
+                    }
+                }
+            }
+        foreach (bool counts in new[] { false, true })
+        {
+            var field = basis with { Rows = 0, Dictionary = true, Pages = counts ? [new(PageType.DictionaryPage, Encoding.Plain, 1)] : null };
+            foreach (int bytes in new[] { 12, 13, 14 })
+            {
+                await Check(field with { SubjectRaw = bytes }, bytes < 13 ? invalid : null);
+                await Check(field with { Stored = bytes, SubjectRaw = 64 }, bytes < 13 ? invalid : null);
+            }
+        }
+        var mixed = basis with { Pages = [new(PageType.DataPage, Encoding.Plain, 1), new(PageType.DataPageV2, Encoding.Plain, 1)] };
+        foreach (int bytes in new[] { 37, 38, 39 })
+        {
+            await Check(mixed with { SubjectRaw = bytes }, bytes < 38 ? invalid : null);
+            await Check(mixed with { Stored = bytes, SubjectRaw = 64 }, bytes < 38 ? invalid : null);
+        }
+        var empty = basis with { Rows = 0, Dictionary = true, Pages = [new(PageType.DictionaryPage, Encoding.Plain, 1)] };
+        await Check(empty);
+        await Check(empty with { EmptyDataPage = true }, invalid);
+        var withData = empty with { Pages = [new(PageType.DictionaryPage, Encoding.Plain, 1), new(PageType.DataPage, Encoding.Plain, 1)] };
+        await Check(withData, invalid);
+        await Check(withData with { EmptyDataPage = true });
+        await Check(basis with { Rows = 0, Pages = [] }, invalid);
+        await Check(basis with { Rows = 0, Pages = [new(PageType.DataPage, Encoding.Plain, 1)] });
+        await Check(basis with { Stats = new() { NullCount = 2 }, SubjectRaw = 16 }, invalid);
+        await Check(basis with { Stats = new() { NullCount = 2 }, SubjectRaw = 17 });
+        await Check(basis with { Dictionary = true, Pages = [new(PageType.DataPage, Encoding.Plain, 1)] }, invalid);
+        await Check(basis with { Pages = [new(PageType.DataPage, Encoding.Plain, 1)] });
     }
 
     private static async Task CheckColumnOrderMembers()

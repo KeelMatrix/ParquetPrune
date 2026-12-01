@@ -30,8 +30,7 @@ internal sealed class FileMetaData
     /// <summary>
     /// Sort order for each leaf column's min/max statistics (footer field 7),
     /// one entry per column in row-group column order. <see langword="null"/>
-    /// when the file omitted the field, in which case readers assume
-    /// <see cref="ColumnOrder.TypeDefined"/>.
+    /// when the file omitted the field, in which case the ordering of modern bounds is undefined.
     /// </summary>
     public IReadOnlyList<ColumnOrder>? ColumnOrders { get; init; }
 }

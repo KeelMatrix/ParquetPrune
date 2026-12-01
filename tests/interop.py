@@ -98,6 +98,37 @@ def check(source, output, names, hashes=None):
     return comparisons, cells, measure
 
 
+def filters(directory):
+    source = directory / "writer.parquet"
+    output = directory / "selected.parquet"
+    for codec, version, dictionary, floating in [
+        ("NONE", "1.0", False, True), ("snappy", "2.0", True, True),
+        ("snappy", "1.0", False, False), ("gzip", "1.0", False, False),
+        ("zstd", "1.0", False, False), ("zstd", "2.0", True, False),
+    ]:
+        value = 1.25 if floating else 7
+        table = pa.table({"subject": pa.array([value] * 4, type=pa.float64() if floating else pa.int32()),
+                          "control": [10, 11, 20, 20]})
+        pq.write_table(table, source, compression=codec, data_page_version=version, use_dictionary=dictionary,
+                       row_group_size=2, store_schema=False)
+        if not floating and version == "1.0":
+            assert pq.ParquetFile(source).metadata.row_group(1).column(0).total_uncompressed_size == 61
+        run("writer-controls", source, directory)
+        for counts in (("counted", "implicit", "older") if floating else ("counted", "implicit")):
+            reference = directory / f"{counts}.parquet"
+            for name, predicates in [("subject", [(value, 4), (99, 0)]), ("control", [(20, 2), (99, 0)])]:
+                check(reference, output, [name])
+                run("check-footer", reference, output, name)
+                with pq.ParquetFile(output) as projected:
+                    rows = [row for g in range(projected.num_row_groups) for row in projected.read_row_group(g).to_pylist()]
+                assert rows == table.select([name]).to_pylist()
+                for target, count in predicates:
+                    expected = [row for row in rows if row[name] == target]
+                    actual = pq.read_table(output, filters=[(name, "==", target)]).to_pylist()
+                    assert len(expected) == count and actual == expected, (codec, version, counts, name, target, expected, actual)
+    print("28 writer projections: metadata, retained bytes, both readers and 56 equality filters passed", flush=True)
+
+
 def standard(directory):
     historical = json.loads((COMPATIBILITY / "chunk-hashes.json").read_text())
     cases = sorted({r["fixture"] for r in historical} | {"empty-no-rowgroups"})
@@ -215,11 +246,11 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run this test suite with Python assertions enabled.")
     parser = argparse.ArgumentParser()
-    parser.add_argument("suite", choices=["standard", "limits", "large", "all"])
+    parser.add_argument("suite", choices=["standard", "filters", "limits", "large", "all"])
     options = parser.parse_args()
     if pa.__version__ != "26.0.1":
         raise RuntimeError("Install pyarrow==26.0.1 for interoperability verification.")
     with tempfile.TemporaryDirectory() as work:
-        for suite in [standard, limits, large]:
+        for suite in [standard, filters, limits, large]:
             if options.suite in ("all", suite.__name__):
                 suite(Path(work))

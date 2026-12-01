@@ -11,7 +11,7 @@ namespace EngineeredWood.Parquet.Metadata;
 /// <remarks>
 /// A file's <c>column_orders</c> list (footer field 7) holds one entry per leaf
 /// column, in the same order as the row groups' columns. When the list is
-/// absent, readers historically assume <see cref="TypeDefined"/>.
+/// absent, the ordering of modern bounds is undefined.
 /// </remarks>
 internal enum ColumnOrder
 {

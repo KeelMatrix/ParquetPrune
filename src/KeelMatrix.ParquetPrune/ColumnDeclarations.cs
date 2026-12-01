@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
 
@@ -24,8 +25,26 @@ internal static class ColumnDeclarations
         if (declared == 0 || (!canEncodeValues && column.NumValues > 0)) throw ParquetPruneException.Invalid();
         const int dictionaryValues = (1 << (int)Encoding.Plain) | (1 << (int)Encoding.PlainDictionary);
         if (column.DictionaryPageOffset.HasValue && (declared & dictionaryValues) == 0) throw ParquetPruneException.Invalid();
-        if (column.EncodingStats is not { } pages) return;
+        bool requiresData = column.NumValues > 0 || column.DataPageOffset != 0;
+        long dataBytes = requiresData ? DataHeaderV1 : 0;
+        if (column.EncodingStats is { } pages)
+            dataBytes = CountDataHeaderBytes(column, pages, declared, requiresData);
 
+        long dictionaryBytes = column.DictionaryPageOffset.HasValue ? 13 : 0;
+        long minimum = checked(dictionaryBytes + dataBytes);
+        if (minimum > column.TotalUncompressedSize || minimum > column.TotalCompressedSize)
+            throw ParquetPruneException.Invalid();
+        if (requiresData && (dataBytes > end - column.DataPageOffset ||
+            (column.DictionaryPageOffset is long start && dictionaryBytes > column.DataPageOffset - start)))
+            throw ParquetPruneException.Invalid();
+    }
+
+    // Required Compact Protocol tags, scalar fields and struct stops, excluding payload.
+    private const int DataHeaderV1 = 17;
+    private const int DataHeaderV2 = 21;
+
+    private static long CountDataHeaderBytes(ColumnMetaData column, IReadOnlyList<PageEncodingStats> pages, int declared, bool requiresData)
+    {
         int used = 0;
         long dictionaryPages = 0, dataHeaderBytes = 0;
         bool hasV1Pages = false;
@@ -41,29 +60,21 @@ internal static class ColumnDeclarations
             else
             {
                 if (!SupportsValues(page.Encoding, column.Type)) throw ParquetPruneException.Invalid();
-                // Compact Protocol tags, required scalars and struct stops, excluding all page payload.
-                int headerBytes = page.PageType == PageType.DataPage ? 17 : 21;
+                int headerBytes = page.PageType == PageType.DataPage ? DataHeaderV1 : DataHeaderV2;
                 dataHeaderBytes = checked(dataHeaderBytes + (long)page.Count * headerBytes);
                 hasV1Pages |= page.PageType == PageType.DataPage && page.Count > 0;
             }
             if (page.Count > 0) used |= bit;
         }
         if (dictionaryPages != (column.DictionaryPageOffset.HasValue ? 1 : 0)
-            || (column.NumValues > 0 && dataHeaderBytes == 0)
-            || (column.DataPageOffset == 0 && dataHeaderBytes > 0))
-            throw ParquetPruneException.Invalid();
-        long dictionaryHeaderBytes = 13 * dictionaryPages;
-        long headerBytesRequired = checked(dictionaryHeaderBytes + dataHeaderBytes);
-        if (headerBytesRequired > column.TotalCompressedSize || headerBytesRequired > column.TotalUncompressedSize)
-            throw ParquetPruneException.Invalid();
-        if (column.DataPageOffset != 0 && (dataHeaderBytes > end - column.DataPageOffset ||
-            (column.DictionaryPageOffset is long start && dictionaryHeaderBytes > column.DataPageOffset - start)))
+            || requiresData != (dataHeaderBytes > 0))
             throw ParquetPruneException.Invalid();
 
         // Chunk lists also include level encodings and writers may list dictionary indices for an empty group.
         int levels = 1 << (int)Encoding.Rle;
         if (hasV1Pages) levels |= 1 << (int)Encoding.BitPacked;
         if (column.NumValues > 0 && (declared & ~(used | levels)) != 0) throw ParquetPruneException.Invalid();
+        return dataHeaderBytes;
     }
 
     private static bool SupportsValues(Encoding encoding, PhysicalType type) => encoding switch
@@ -88,7 +99,8 @@ internal static class ColumnDeclarations
             (field.Type == PhysicalType.Boolean && stats.DistinctCount > 2) ||
             (stats.DistinctCount == 0 && maxValues > 0 && (stats.NullCount.HasValue || field.RepetitionType == FieldRepetitionType.Required)) ||
             stats.NanCount is < 0 || stats.NanCount > maxValues ||
-            (stats.NanCount.HasValue && field.Type is not (PhysicalType.Float or PhysicalType.Double)))
+            (stats.NanCount.HasValue && field.Type is not (PhysicalType.Float or PhysicalType.Double)) ||
+            (stats.NanCount > 0 && stats.DistinctCount == 0))
             throw ParquetPruneException.Invalid();
 
         int? width = field.Type switch
@@ -112,20 +124,8 @@ internal static class ColumnDeclarations
             return;
         }
 
-        if (stats.Min is { } min && stats.Max is { } max && Compare(min, max, field.Type, annotation, false) > 0)
-            throw ParquetPruneException.Invalid();
-        if (typeOrder && stats.MinValue is { } lower && stats.MaxValue is { } upper)
-        {
-            int? order = Compare(lower, upper, field.Type, annotation, true);
-            if (order > 0) throw ParquetPruneException.Invalid();
-            if (order == 0 && stats.DistinctCount > 1 &&
-                field.Type is PhysicalType.Boolean or PhysicalType.ByteArray or PhysicalType.FixedLenByteArray &&
-                annotation is not LogicalType.DecimalType)
-                throw ParquetPruneException.Invalid();
-            if (order < 0 && stats.IsMinValueExact == true && stats.IsMaxValueExact == true &&
-                (maxValues - stats.NanCount.GetValueOrDefault() < 2 || stats.DistinctCount < (stats.NanCount > 0 ? 3 : 2)))
-                throw ParquetPruneException.Invalid();
-        }
+        if (field.Type != PhysicalType.Int96)
+            ValidateScalarBounds(stats, field.Type!.Value, annotation, typeOrder, maxValues);
 
         void CheckBound(byte[]? value)
         {
@@ -137,6 +137,58 @@ internal static class ColumnDeclarations
                 (field.Type == PhysicalType.Double && double.IsNaN(BinaryPrimitives.ReadDoubleLittleEndian(value))))))
                 throw ParquetPruneException.Invalid();
         }
+    }
+
+    private static void ValidateScalarBounds(Statistics stats, PhysicalType type, LogicalType? annotation, bool typeOrder, long slots)
+    {
+        var lower = typeOrder ? stats.MinValue : null;
+        var upper = typeOrder ? stats.MaxValue : null;
+        int? Order(byte[]? a, byte[]? b, bool modern) =>
+            a == null || b == null ? null : Compare(a, b, type, annotation, modern);
+
+        if (Order(stats.Min, stats.Max, false) > 0 || Order(lower, upper, true) > 0)
+            throw ParquetPruneException.Invalid();
+
+        // Legacy extrema occurred in the chunk. Only explicitly exact modern endpoints
+        // add observations, but even an inexact ordered bound constrains every observation.
+        ReadOnlySpan<byte[]?> observations = [stats.Min, stats.Max,
+            stats.IsMinValueExact == true ? lower : null, stats.IsMaxValueExact == true ? upper : null];
+        int distinct = 0;
+        for (int i = 0; i < observations.Length; i++)
+        {
+            var value = observations[i];
+            if (value == null || IsNaN(value, type)) continue;
+            if (Order(value, stats.Min, false) < 0 || Order(value, stats.Max, false) > 0 ||
+                Order(value, lower, true) < 0 || Order(value, upper, true) > 0)
+                throw ParquetPruneException.Invalid();
+            bool seen = false;
+            foreach (var previous in observations[..i])
+                if (Order(value, previous, true) == 0) { seen = true; break; }
+            if (!seen) distinct++;
+        }
+        long nans = stats.NanCount.GetValueOrDefault();
+        if (distinct > slots - nans || stats.DistinctCount < distinct + (nans > 0 ? 1 : 0))
+            throw ParquetPruneException.Invalid();
+
+        if (stats.DistinctCount is not > 1) return;
+        bool floating = type is PhysicalType.Float or PhysicalType.Double;
+        if (floating && !stats.NanCount.HasValue) return;
+        bool commonOrder = type is not (PhysicalType.ByteArray or PhysicalType.FixedLenByteArray) || annotation is LogicalType.DecimalType;
+        byte[]? singleton = null;
+        if (Order(stats.Min, stats.Max, false) == 0) singleton = stats.Min;
+        else if (Order(lower, upper, true) == 0) singleton = lower;
+        else if (commonOrder && Order(stats.Min, upper, true) == 0) singleton = upper;
+        else if (commonOrder && Order(lower, stats.Max, true) == 0) singleton = lower;
+        else if (type == PhysicalType.Boolean)
+        {
+            if (Order(stats.Min, [1], false) == 0 || Order(lower, [1], true) == 0) singleton = [1];
+            else if (Order(stats.Max, [0], false) == 0 || Order(upper, [0], true) == 0) singleton = [0];
+        }
+        if (singleton == null) return;
+        // TYPE_ORDER does not distinguish the two signs of zero. Each NaN slot
+        // can supply at most one additional distinct value.
+        int ordinaryCapacity = floating && FloatingValue(singleton, type) == 0 ? 2 : 1;
+        if (stats.DistinctCount - nans > ordinaryCapacity) throw ParquetPruneException.Invalid();
     }
 
     private static void ValidateIntegerStatistics(Statistics stats, LogicalType.IntType integer, bool typeOrder, long slots)
@@ -206,14 +258,21 @@ internal static class ColumnDeclarations
                 return CompareFloating(BinaryPrimitives.ReadSingleLittleEndian(min), BinaryPrimitives.ReadSingleLittleEndian(max));
             case PhysicalType.Double:
                 return CompareFloating(BinaryPrimitives.ReadDoubleLittleEndian(min), BinaryPrimitives.ReadDoubleLittleEndian(max));
-            case PhysicalType.ByteArray or PhysicalType.FixedLenByteArray when typeOrder:
+            case PhysicalType.ByteArray or PhysicalType.FixedLenByteArray:
                 if (annotation is LogicalType.DecimalType)
                     return new BigInteger(min, isBigEndian: true).CompareTo(new BigInteger(max, isBigEndian: true));
-                return min.SequenceCompareTo(max);
+                return typeOrder ? min.SequenceCompareTo(max)
+                    : MemoryMarshal.Cast<byte, sbyte>(min).SequenceCompareTo(MemoryMarshal.Cast<byte, sbyte>(max));
             default:
                 return null;
         }
     }
+
+    private static double FloatingValue(ReadOnlySpan<byte> value, PhysicalType type) => type == PhysicalType.Float
+        ? BinaryPrimitives.ReadSingleLittleEndian(value) : BinaryPrimitives.ReadDoubleLittleEndian(value);
+
+    private static bool IsNaN(ReadOnlySpan<byte> value, PhysicalType type) =>
+        type is PhysicalType.Float or PhysicalType.Double && double.IsNaN(FloatingValue(value, type));
 
     private static int? CompareFloating(double min, double max) =>
         double.IsNaN(min) || double.IsNaN(max) ? null : min.CompareTo(max);

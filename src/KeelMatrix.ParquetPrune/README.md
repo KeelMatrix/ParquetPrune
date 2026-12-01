@@ -1,6 +1,6 @@
 # KeelMatrix.ParquetPrune
 
-Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. The .NET 10 library supports flat scalar files with UNCOMPRESSED, SNAPPY, GZIP or ZSTD chunks. It verifies supported metadata and refuses nested schemas, retained decimal and temporal columns, and custom application metadata.
+Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. The .NET 10 library supports flat scalar files with UNCOMPRESSED, SNAPPY, GZIP or ZSTD chunks. Before writing, it checks comparable footer statistics and the space required for page headers in every column. It refuses nested schemas, retained decimal and temporal columns, and custom application metadata.
 
 ## Install
 
