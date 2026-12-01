@@ -9,7 +9,7 @@ namespace KeelMatrix.ParquetPrune;
 
 internal static class ProfileGate
 {
-    internal static void Validate(FileMetaData meta, HashSet<string> keep, CancellationToken token)
+    internal static void Validate(FileMetaData meta, HashSet<string> keep, long bodyEnd, CancellationToken token)
     {
         Require(meta.Version is 1 or 2, "unknown Parquet version");
         ValidateSchemaTree(meta.Schema);
@@ -23,12 +23,7 @@ internal static class ProfileGate
         Require(fields.All(f => f.Type is not null && f.NumChildren is null or 0
             && f.RepetitionType is FieldRepetitionType.Optional or FieldRepetitionType.Required
             && System.Text.Encoding.UTF8.GetByteCount(f.Name) is > 0 and <= 4096), "flat input field/name required");
-        foreach (var field in fields)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!keep.Contains(field.Name)) ValidateDiscarded(field);
-        }
-        var signatures = fields.Select(f => keep.Contains(f.Name) ? ParquetSignature(f) : null).ToArray();
+        var annotations = fields.Select(ResolveAnnotation).ToArray();
         if ((long)meta.RowGroups.Count * fields.Length > 16384) throw ParquetPruneException.Limit();
         if (meta.ColumnOrders?.Count is int count && count != fields.Length) throw ParquetPruneException.Invalid();
         Require(meta.ColumnOrders is null || meta.ColumnOrders.All(o => o == ColumnOrder.TypeDefined), "unsupported column order");
@@ -48,8 +43,19 @@ internal static class ProfileGate
                 Require(column.Codec is EngineeredWood.Compression.CompressionCodec.Uncompressed or EngineeredWood.Compression.CompressionCodec.Snappy or EngineeredWood.Compression.CompressionCodec.Gzip or EngineeredWood.Compression.CompressionCodec.Zstd, "compression profile");
                 Require(column.SymbolTablePageOffset is null && column.SymbolTablePageLength is null && column.IndexPageOffset is null,
                     "unsupported page feature");
-                ColumnDeclarations.Validate(column, fields[i], meta.ColumnOrders is not null);
+                if (column.Statistics is { } stats)
+                    ColumnDeclarations.ValidateStatistics(stats, fields[i], annotations[i], column.NumValues, meta.ColumnOrders != null);
             }
+        }
+
+        ChunkAdmission.Validate(meta, bodyEnd, token);
+        var signatures = new string?[fields.Length];
+        for (int i = 0; i < fields.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var signature = ParquetSignature(fields[i], annotations[i]);
+            if (keep.Contains(fields[i].Name))
+                signatures[i] = signature ?? throw Unsupported("retained field type");
         }
 
         var metadata = meta.KeyValueMetadata ?? Array.Empty<KeyValue>();
@@ -124,120 +130,98 @@ internal static class ProfileGate
         return Convert.FromBase64String(encoded);
     }
 
-    private static void ValidateDiscarded(SchemaElement field)
+    // Resolve both generations of annotation once per leaf, before applying retention policy.
+    private static LogicalType? ResolveAnnotation(SchemaElement field)
     {
         var legacy = field.ConvertedType;
         var modern = field.LogicalType;
-        if (modern is LogicalType.DecimalType || legacy == ConvertedType.Decimal)
+        if (!Enum.IsDefined(field.Type!.Value)) throw Unsupported("physical type");
+        LogicalType? fromLegacy = legacy switch
         {
-            Require(modern is null or LogicalType.DecimalType && legacy is null or ConvertedType.Decimal,
-                "decimal annotations");
-            var logical = modern as LogicalType.DecimalType;
-            int? scale = logical?.Scale ?? field.Scale;
-            int? precision = logical?.Precision ?? field.Precision;
-            Require(scale >= 0 && precision > 0 && scale <= precision &&
-                (field.Scale == null || field.Scale == scale) && (field.Precision == null || field.Precision == precision),
-                "decimal precision or scale");
-            Require(field.Type switch
+            null => null,
+            ConvertedType.Int8 => new LogicalType.IntType(8, true),
+            ConvertedType.Int16 => new LogicalType.IntType(16, true),
+            ConvertedType.Int32 => new LogicalType.IntType(32, true),
+            ConvertedType.Int64 => new LogicalType.IntType(64, true),
+            ConvertedType.Uint8 => new LogicalType.IntType(8, false),
+            ConvertedType.Uint16 => new LogicalType.IntType(16, false),
+            ConvertedType.Uint32 => new LogicalType.IntType(32, false),
+            ConvertedType.Uint64 => new LogicalType.IntType(64, false),
+            ConvertedType.Utf8 => new LogicalType.StringType(),
+            ConvertedType.Date => new LogicalType.DateType(),
+            ConvertedType.Decimal => new LogicalType.DecimalType(field.Scale ?? (modern as LogicalType.DecimalType)?.Scale ?? 0,
+                field.Precision ?? (modern as LogicalType.DecimalType)?.Precision ?? 0),
+            ConvertedType.TimeMillis or ConvertedType.TimeMicros => new LogicalType.TimeType(
+                (modern as LogicalType.TimeType)?.IsAdjustedToUtc ?? true,
+                legacy == ConvertedType.TimeMillis ? TimeUnit.Millis : TimeUnit.Micros),
+            ConvertedType.TimestampMillis or ConvertedType.TimestampMicros => new LogicalType.TimestampType(
+                (modern as LogicalType.TimestampType)?.IsAdjustedToUtc ?? true,
+                legacy == ConvertedType.TimestampMillis ? TimeUnit.Millis : TimeUnit.Micros),
+            _ when legacy.HasValue && Enum.IsDefined(legacy.Value) && IsProfileAnnotation(modern) => throw ParquetPruneException.Invalid(),
+            _ => throw Unsupported("converted type")
+        };
+        if (modern != null && !IsProfileAnnotation(modern))
+        {
+            if (fromLegacy != null && modern is not LogicalType.UnknownLogicalType) throw ParquetPruneException.Invalid();
+            throw Unsupported("logical type");
+        }
+        if (modern != null && fromLegacy != null && modern != fromLegacy) throw ParquetPruneException.Invalid();
+        var annotation = modern ?? fromLegacy;
+        if (annotation is LogicalType.DecimalType dec)
+        {
+            if (dec.Scale < 0 || dec.Precision <= 0 || dec.Scale > dec.Precision ||
+                (field.Scale.HasValue && dec.Scale != field.Scale) || (field.Precision.HasValue && dec.Precision != field.Precision))
+                throw ParquetPruneException.Invalid();
+        }
+        else Require(field.Scale == null && field.Precision == null, "decimal parameters");
+
+        bool storageMatches = annotation switch
+        {
+            LogicalType.IntType integer => integer.BitWidth is 8 or 16 or 32 or 64 &&
+                field.Type == (integer.BitWidth == 64 ? PhysicalType.Int64 : PhysicalType.Int32),
+            LogicalType.StringType => field.Type == PhysicalType.ByteArray,
+            LogicalType.DateType => field.Type == PhysicalType.Int32,
+            LogicalType.TimeType time => field.Type == (time.Unit == TimeUnit.Millis ? PhysicalType.Int32 : PhysicalType.Int64),
+            LogicalType.TimestampType => field.Type == PhysicalType.Int64,
+            LogicalType.DecimalType number => field.Type switch
             {
-                PhysicalType.Int32 => precision <= 9 && field.TypeLength == null,
-                PhysicalType.Int64 => precision <= 18 && field.TypeLength == null,
-                PhysicalType.ByteArray => field.TypeLength == null,
-                PhysicalType.FixedLenByteArray => field.TypeLength is > 0 and <= 65536 &&
-                    precision <= Math.Floor((8.0 * field.TypeLength.Value - 1) * Math.Log10(2)),
+                PhysicalType.Int32 => number.Precision <= 9,
+                PhysicalType.Int64 => number.Precision <= 18,
+                PhysicalType.FixedLenByteArray => number.Precision <= Math.Floor((8.0 * field.TypeLength!.Value - 1) * Math.Log10(2)),
+                PhysicalType.ByteArray => true,
                 _ => false
-            }, "decimal storage");
-            return;
-        }
-        Require(field.Scale == null && field.Precision == null, "decimal parameters");
-        if (modern is LogicalType.DateType || legacy == ConvertedType.Date)
-        {
-            Require(modern is null or LogicalType.DateType && legacy is null or ConvertedType.Date &&
-                field.Type == PhysicalType.Int32 && field.TypeLength == null, "date storage");
-            return;
-        }
-        if (modern is LogicalType.TimeType or LogicalType.TimestampType ||
-            legacy is ConvertedType.TimeMillis or ConvertedType.TimeMicros or ConvertedType.TimestampMillis or ConvertedType.TimestampMicros)
-        {
-            bool clock = modern is LogicalType.TimeType || modern is null && legacy is ConvertedType.TimeMillis or ConvertedType.TimeMicros;
-            var unit = modern switch
-            {
-                LogicalType.TimeType time => time.Unit,
-                LogicalType.TimestampType stamp => stamp.Unit,
-                null => legacy is ConvertedType.TimeMillis or ConvertedType.TimestampMillis ? TimeUnit.Millis : TimeUnit.Micros,
-                _ => throw Unsupported("temporal annotation")
-            };
-            ConvertedType? compatible = (clock, unit) switch
-            {
-                (true, TimeUnit.Millis) => ConvertedType.TimeMillis,
-                (true, TimeUnit.Micros) => ConvertedType.TimeMicros,
-                (false, TimeUnit.Millis) => ConvertedType.TimestampMillis,
-                (false, TimeUnit.Micros) => ConvertedType.TimestampMicros,
-                _ => null
-            };
-            Require((legacy == null || legacy == compatible) && field.TypeLength == null &&
-                field.Type == (clock && unit == TimeUnit.Millis ? PhysicalType.Int32 : PhysicalType.Int64), "temporal storage");
-            return;
-        }
-        if (field.Type == PhysicalType.Int96)
-        {
-            Require(modern == null && legacy == null && field.TypeLength == null, "INT96 annotation");
-            return;
-        }
-        _ = ParquetSignature(field);
+            },
+            _ => true
+        };
+        if (!storageMatches) throw ParquetPruneException.Invalid();
+        if (legacy == ConvertedType.Decimal && modern == null && field.Scale == null)
+            throw Unsupported("legacy decimal requires an explicit scale");
+        Require(field.Type == PhysicalType.FixedLenByteArray ? field.TypeLength <= 65536 : field.TypeLength == null, "type length");
+        if (annotation == null && field.Type is PhysicalType.Int32 or PhysicalType.Int64)
+            return new LogicalType.IntType(field.Type == PhysicalType.Int32 ? 32 : 64, true);
+        return annotation;
     }
 
-    private static string ParquetSignature(SchemaElement f)
+    private static bool IsProfileAnnotation(LogicalType? annotation) =>
+        annotation is LogicalType.IntType or LogicalType.StringType or LogicalType.DecimalType
+            or LogicalType.DateType or LogicalType.TimeType or LogicalType.TimestampType;
+
+    private static string? ParquetSignature(SchemaElement field, LogicalType? annotation) => annotation switch
     {
-        Require(f.Type is not null && f.NumChildren is null or 0
-            && f.RepetitionType is FieldRepetitionType.Optional or FieldRepetitionType.Required
-            && f.Scale is null && f.Precision is null, "flat supported scalar required");
-        if (f.Type is PhysicalType.Int32 or PhysicalType.Int64)
-        {
-            int width = f.Type == PhysicalType.Int32 ? 32 : 64;
-            bool signed = true;
-            if (f.LogicalType is LogicalType.IntType integer)
-            { width = integer.BitWidth; signed = integer.IsSigned; }
-            else Require(f.LogicalType is null, "unsupported integer logical annotation");
-            if (f.ConvertedType is not null)
-            {
-                var old = f.ConvertedType switch
-                {
-                    ConvertedType.Int8 => (8, true),
-                    ConvertedType.Int16 => (16, true),
-                    ConvertedType.Int32 => (32, true),
-                    ConvertedType.Int64 => (64, true),
-                    ConvertedType.Uint8 => (8, false),
-                    ConvertedType.Uint16 => (16, false),
-                    ConvertedType.Uint32 => (32, false),
-                    ConvertedType.Uint64 => (64, false),
-                    _ => throw Unsupported("unsupported converted integer annotation")
-                };
-                Require(f.LogicalType is null || old == (width, signed), "conflicting integer annotations");
-                (width, signed) = old;
-            }
-            Require(width is 8 or 16 or 32 or 64 && f.TypeLength is null
-                && f.Type == (width == 64 ? PhysicalType.Int64 : PhysicalType.Int32), "integer physical width");
-            return (signed ? "i" : "u") + width;
-        }
-        if (f.Type == PhysicalType.ByteArray && (f.LogicalType is LogicalType.StringType || f.ConvertedType == ConvertedType.Utf8))
-        {
-            Require(f.LogicalType is null or LogicalType.StringType && f.ConvertedType is null or ConvertedType.Utf8
-                && f.TypeLength is null, "conflicting string annotations");
-            return "string";
-        }
-        Require(f.LogicalType is null && f.ConvertedType is null, "unsupported logical/converted type");
-        Require(f.Type == PhysicalType.FixedLenByteArray || f.TypeLength is null, "unexpected type length");
-        return f.Type switch
+        LogicalType.IntType integer => (integer.IsSigned ? "i" : "u") + integer.BitWidth,
+        LogicalType.StringType => "string",
+        LogicalType.DecimalType or LogicalType.DateType or LogicalType.TimeType or LogicalType.TimestampType => null,
+        _ => field.Type switch
         {
             PhysicalType.Boolean => "bool",
             PhysicalType.Float => "f32",
             PhysicalType.Double => "f64",
             PhysicalType.ByteArray => "binary",
-            PhysicalType.FixedLenByteArray when f.TypeLength is > 0 and <= 65536 => "fixed:" + f.TypeLength,
-            _ => throw Unsupported("unsupported physical type")
-        };
-    }
+            PhysicalType.FixedLenByteArray => "fixed:" + field.TypeLength,
+            PhysicalType.Int96 => null,
+            _ => throw Unsupported("physical type")
+        }
+    };
 
     private static string ArrowSignature(IArrowType type) => type.TypeId switch
     {

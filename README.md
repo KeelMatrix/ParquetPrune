@@ -33,7 +33,7 @@ Reading the result with PyArrow yields the rows below.
 
 Supply separate backing storage, a readable seekable source containing a complete file at offset zero, and an empty writable seekable destination positioned at zero. Keep the source stable and grant the operation exclusive access to both positions. It reads the magic bytes, footer and selected compressed chunks, leaves both streams open, and finishes at the end of the destination.
 
-Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. Check the source for corruption on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
+Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) � [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
 
 ## Privacy and security
 

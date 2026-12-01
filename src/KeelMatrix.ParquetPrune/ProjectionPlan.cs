@@ -10,8 +10,7 @@ internal sealed record ProjectionPlan(List<(long Start, long Size)> Chunks, byte
         try
         {
             var input = MetadataDecoder.DecodeFileMetaData(footer, token);
-            ProfileGate.Validate(input, keep, token);
-            ChunkAdmission.Validate(input, bodyEnd, token);
+            ProfileGate.Validate(input, keep, bodyEnd, token);
             var indices = Enumerable.Range(0, input.Schema.Count - 1).Where(i => keep.Contains(input.Schema[i + 1].Name)).ToArray();
             if (indices.Length != keep.Count)
                 throw new MissingColumnException();

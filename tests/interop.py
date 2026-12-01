@@ -73,6 +73,7 @@ def check(source, output, names, hashes=None):
                 original = before.metadata.row_group(g).column(original_index)
                 projected = after.metadata.row_group(g).column(i)
                 assert same_values(left[name], right[name])
+                assert original.total_uncompressed_size == projected.total_uncompressed_size
                 assert original.total_compressed_size == projected.total_compressed_size
                 assert original.compression == projected.compression
                 assert original.encodings == projected.encodings
@@ -120,7 +121,9 @@ def standard(directory):
         if pa.types.is_floating(typ):
             values = [-0.0, 0.0, float("nan"), math.inf, -math.inf, None]
         elif pa.types.is_integer(typ):
-            values = [0, 1, 2, None]
+            bits = typ.bit_width
+            signed = pa.types.is_signed_integer(typ)
+            values = [-(1 << (bits - 1)) if signed else 0, 1, (1 << (bits - 1 if signed else bits)) - 1, None]
         elif pa.types.is_boolean(typ):
             values = [True, False, None]
         elif pa.types.is_string(typ):

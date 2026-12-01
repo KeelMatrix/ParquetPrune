@@ -6,7 +6,8 @@ internal sealed class ObservedStream : MemoryStream
     internal Action<int>? OnWrite { get; init; }
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
     {
-        OnWrite?.Invoke(++Writes);
+        Writes++;
+        OnWrite?.Invoke(Writes);
         return base.WriteAsync(data, token);
     }
 }

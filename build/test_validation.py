@@ -31,6 +31,15 @@ class ReleaseChecks(unittest.TestCase):
                 with self.subTest(marker=marker), self.assertRaises(ValueError):
                     notes("### Added\n- " + marker + " an earlier behavior.")
                     v.release_tag("v0.1.0", path, "0.1.0")
+            for emphasis in ("", "*", "**", "_", "__"):
+                for prefix in ("", "This release "):
+                    for separator in (" ", "\n  "):
+                        with self.subTest(emphasis=emphasis, prefix=prefix, separator=separator), self.assertRaises(ValueError):
+                            notes(f"### Added\n- {prefix}{emphasis}Fixed{emphasis}{separator}an error in row counts.")
+                            v.release_tag("v0.1.0", path, "0.1.0")
+            for feature in ("fixed-width columns", "fixed-size buffers", "fixed-length binary", "fixed limits"):
+                notes(f"### Added\n- Supports {feature}.")
+                v.release_tag("v0.1.0", path, "0.1.0")
             for date, version, tag in (("Planned", "0.1.0", "v0.1.0"), ("2099-01-01", "0.1.0", "v0.1.0"),
                                        ("2025-02-30", "0.1.0", "v0.1.0"), ("2025-01-01", "0.2.0", "v0.1.0"),
                                        ("2025-01-01", "0.1.0", "v0.2.0")):

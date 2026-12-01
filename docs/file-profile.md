@@ -16,7 +16,9 @@ The source can have zero row groups or an empty dictionary-only group. All colum
 
 File application metadata can be absent or contain one `ARROW:schema` value. Its schema-only IPC message must be little-endian V4/V5 with flat fields. Field names, order and nullability must agree everywhere and retained types must have equivalent scalar semantics. Schema, message and field custom metadata, features, logical dictionaries and child fields are outside the profile. Column key/value metadata is refused.
 
-Admission reconciles each group's declared byte totals with all of its chunks and checks its zero-based ordinal when supplied. Column statistics must fit the field's physical representation and the counts possible in that group. Page encodings must suit the physical type and page role and agree with the chunk's encoding declarations. These checks cover retained and discarded columns using footer information.
+Before writing, the library checks declarations for every retained and discarded column. Modern and legacy annotations must agree with each other and the physical type. Conflicting declarations produce `InvalidFile`. Integer bounds must fit the declared width and signedness. The library checks comparable bounds against distinct counts and available non-null values. Modern bounds use the declared column order. Legacy integer extrema use signed physical order.
+
+Each group's byte totals must match its chunks, and a supplied ordinal must match the group's zero-based index. An UNCOMPRESSED chunk must declare equal stored and uncompressed sizes. Page encodings must agree with the physical type, page role and chunk encodings. When page counts are supplied, both sizes must accommodate the required page headers. Dictionary and data headers must also fit their respective stored regions.
 
 The projected file keeps selected fields, field IDs, nullability, annotations, compressed chunk bytes, row ordering and groups, column orders where present, statistics and encoding statistics. Its footer omits application metadata, page and offset indexes, Bloom filters, sorting hints and redundant size statistics. Its writer identity is `KeelMatrix.ParquetPrune 0.1.0`.
 
@@ -59,6 +61,8 @@ static async Task ProjectAsync(Stream source, string finalPath, CancellationToke
     }
 }
 ```
+
+## Troubleshooting
 
 | Failure | Caller action |
 | --- | --- |

@@ -1,3 +1,4 @@
+using EngineeredWood.Compression;
 using EngineeredWood.Parquet.Metadata;
 
 namespace KeelMatrix.ParquetPrune;
@@ -26,6 +27,9 @@ internal static class ChunkAdmission
                     throw new InvalidDataException("Chunk outside body");
                 var end = checked(start + m.TotalCompressedSize);
                 if (!emptyDictionaryOnly && m.DataPageOffset >= end) throw new InvalidDataException("Data offset outside chunk");
+                if (m.Codec == CompressionCodec.Uncompressed && m.TotalUncompressedSize != m.TotalCompressedSize)
+                    throw ParquetPruneException.Invalid();
+                ColumnDeclarations.ValidateEncodings(m, end);
                 ranges.Add((start, end));
                 AddIndex(c.OffsetIndexOffset, c.OffsetIndexLength);
                 AddIndex(c.ColumnIndexOffset, c.ColumnIndexLength);

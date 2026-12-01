@@ -21,6 +21,6 @@ var result = await ParquetPruner.PruneAsync(source, output, ["id", "name"]);
 Console.WriteLine($"{result.RowCount} rows in {result.OutputBytes} bytes");
 ```
 
-Names are ordinal and case-sensitive. Columns keep their source order. Use stable, disjoint, seekable streams with exclusive access to their positions. The destination must start empty at position zero. The caller owns both streams. File, selection and limit refusals precede all output. Discard partial output if copying fails or is cancelled.
+Names are ordinal and case-sensitive. Columns keep their source order. Use stable, disjoint, seekable streams with exclusive access to their positions. The destination must start empty at position zero. The caller owns both streams. File, selection and limit refusals precede all output. Discard partial output if copying fails or is cancelled. [Troubleshooting](https://github.com/KeelMatrix/ParquetPrune/blob/main/docs/file-profile.md#troubleshooting)
 
 The source must contain a complete file at offset zero. The operation reads the magic bytes, footer and selected chunks. This example produces `id,name` in source order and keeps all three rows. The new footer preserves selected schema fields, row groups, statistics and encoding statistics. It records a new writer identity and omits application metadata, optional indexes, Bloom filters, sorting hints and size statistics. [File profile, refusal guidance and staging](https://github.com/KeelMatrix/ParquetPrune/blob/main/docs/file-profile.md)

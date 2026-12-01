@@ -63,9 +63,19 @@ def release_tag(tag, changelog=ROOT / "CHANGELOG.md", version=VERSION):
                 re.search(r"^[-*+]\s+[^\n]*\w", release_notes, re.M) and
                 not re.search(r"^[-*+][^\w\n]*$", release_notes, re.M),
                 "The first release needs one Added section containing capability bullets.")
+        bullets = []
+        for line in lines[1:]:
+            if re.match(r"^[-*+]\s+", line):
+                bullets.append(line[2:].strip())
+            elif bullets:
+                bullets[-1] += " " + line
+        require(re.match(r"^[-*+]\s+", lines[1]), "Start the Added section with a capability bullet.")
         history = (r"\b(now|no longer|previously|formerly|used to|fixes|corrected|resolved|addressed|"
-                   r"this removes|changed from)\b|(?:^[-*+]\s+|\bwas |\bwe )fixed\b(?![- ](?:width|size|length|limits?)\b)")
-        require(not re.search(history, release_notes, re.I | re.M), "Describe first-release capabilities without remediation history.")
+                   r"this removes|changed from)\b|\bfixed\s+(?:an?|the)\s+(?:error|bug|failure|issue|defect)\b|"
+                   r"(?:^|\bwas |\bwe |\bthis release )fixed\b(?![- ](?:width|size|length|limits?)\b)")
+        for bullet in bullets:
+            plain = re.sub(r"(\*{1,2}|_{1,2})(\S(?:.*?\S)?)\1", r"\2", bullet)
+            require(not re.search(history, plain, re.I), "Describe first-release capabilities without remediation history.")
 
 
 def ignore_rules(rules):
