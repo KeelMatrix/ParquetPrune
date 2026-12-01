@@ -8,7 +8,7 @@ Create a standalone Parquet file containing selected columns by copying their co
 dotnet add package KeelMatrix.ParquetPrune --version 0.1.0
 ```
 
-The library targets .NET 10. Give it a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks comparable footer statistics and the space required for page headers in every column. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
+The library targets .NET 10. Give it a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks each statistics bound against its column type, including in discarded columns. It also checks comparable ranges and the space required for page headers. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
 
 ## Quick Start
 

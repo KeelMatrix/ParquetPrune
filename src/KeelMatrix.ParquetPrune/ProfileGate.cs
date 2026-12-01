@@ -44,7 +44,7 @@ internal static class ProfileGate
                 Require(column.SymbolTablePageOffset is null && column.SymbolTablePageLength is null && column.IndexPageOffset is null,
                     "unsupported page feature");
                 if (column.Statistics is { } stats)
-                    ColumnDeclarations.ValidateStatistics(stats, fields[i], annotations[i], column.NumValues, meta.ColumnOrders != null);
+                    ColumnDeclarations.ValidateStatistics(stats, fields[i], annotations[i], column.NumValues, meta.ColumnOrders != null, token);
             }
         }
 

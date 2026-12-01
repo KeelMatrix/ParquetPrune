@@ -127,6 +127,35 @@ def filters(directory):
                     actual = pq.read_table(output, filters=[(name, "==", target)]).to_pylist()
                     assert len(expected) == count and actual == expected, (codec, version, counts, name, target, expected, actual)
     print("28 writer projections: metadata, retained bytes, both readers and 56 equality filters passed", flush=True)
+    text_filters(directory)
+
+
+def text_filters(directory):
+    source = directory / "text.parquet"
+    output = directory / "selected.parquet"
+    table = pa.table({"subject": ["café"] * 4, "control": [10, 11, 20, 21]})
+    for version in ["1.0", "2.0"]:
+        pq.write_table(table, source, compression="snappy", data_page_version=version,
+                       row_group_size=2, store_schema=False)
+        run("writer-controls", source, directory)
+        for reference in [source, directory / "compact.parquet"]:
+            for names in [["subject"], ["control"], ["subject", "control"]]:
+                check(reference, output, names)
+                if len(names) == 1:
+                    run("check-footer", reference, output, names[0])
+                with pq.ParquetFile(output) as projected:
+                    rows = [row for g in range(2) for row in projected.read_row_group(g).to_pylist()]
+                    if "subject" in names:
+                        stats = projected.metadata.row_group(1).column(0).statistics
+                        bounds = ("café", "café") if reference == source else ("caf", "cb")
+                        assert (stats.min, stats.max) == bounds
+                assert rows == table.select(names).to_pylist()
+                for name, target, count in [("subject", "café", 4), ("subject", "absent", 0), ("control", 21, 1)]:
+                    if name in names:
+                        decoded = [row for row in rows if row[name] == target]
+                        filtered = pq.read_table(output, filters=[(name, "==", target)]).to_pylist()
+                        assert len(decoded) == count and filtered == decoded, (version, reference.name, names, target, decoded, filtered)
+    print("SNAPPY V1/V2 text: exact and shortened bounds, four ordered matches, absent text and sibling IDs passed", flush=True)
 
 
 def standard(directory):
@@ -174,13 +203,20 @@ def standard(directory):
     removed = {"decimal": pa.array([decimal.Decimal("2.00")] * 3),
                "date": pa.array([datetime.date(2025, 1, 1)] * 3),
                "time": pa.array([datetime.time(2, 15)] * 3),
-               "stamp": pa.array([datetime.datetime(2025, 1, 1)] * 3),
-               "duration": pa.array([1, 2, 3], type=pa.duration("us"))}
+               "stamp": pa.array([datetime.datetime(2025, 1, 1)] * 3)}
     for name, column in removed.items():
         src = directory / (name + ".parquet")
         pq.write_table(pa.table({"id": keep, name: column}), src)
         check(src, directory / "out.parquet", ["id"])
         run("refuse", src, "UnsupportedProfile", name)
+    for unit, per_second in [("s", 1), ("ms", 1000), ("us", 10**6), ("ns", 10**9)]:
+        day = 86400 * per_second
+        duration = pa.array([-1, 0, day, day + 1], type=pa.duration(unit))
+        src = directory / "duration.parquet"
+        pq.write_table(pa.table({"subject": duration, "control": [1, 2, 3, 4]}), src, row_group_size=2)
+        check(src, directory / "out.parquet", ["control"])
+        run("refuse", src, "UnsupportedProfile", "subject")
+        run("writer-controls", src, directory)
     src = directory / "int96.parquet"
     pq.write_table(pa.table({"id": keep, "old": removed["stamp"]}), src, use_deprecated_int96_timestamps=True)
     check(src, directory / "out.parquet", ["id"])

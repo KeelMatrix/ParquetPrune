@@ -247,6 +247,7 @@ internal static partial class FooterAdmissionTests
         await CheckByteBudgets(basis);
         await CheckRequiredHeaders(basis);
         await CheckScalarBounds(basis);
+        await CheckEndpointDomains(basis);
         await CheckColumnOrderMembers();
         Console.WriteLine("Kept and dropped footer checks passed for annotations, statistics, byte totals and page counts.");
     }

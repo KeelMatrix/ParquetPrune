@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text.Unicode;
 using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
 
@@ -89,7 +90,8 @@ internal static class ColumnDeclarations
         _ => false
     };
 
-    internal static void ValidateStatistics(Statistics stats, SchemaElement field, LogicalType? annotation, long rows, bool typeOrder)
+    internal static void ValidateStatistics(Statistics stats, SchemaElement field, LogicalType? annotation, long rows, bool typeOrder,
+        CancellationToken token)
     {
         if (stats.NullCount is < 0 || stats.NullCount > rows ||
             (field.RepetitionType == FieldRepetitionType.Required && stats.NullCount > 0))
@@ -112,6 +114,7 @@ internal static class ColumnDeclarations
             PhysicalType.FixedLenByteArray => field.TypeLength,
             _ => null
         };
+        BigInteger? decimalLimit = null;
         CheckBound(stats.Min);
         CheckBound(stats.Max);
         CheckBound(stats.MinValue);
@@ -130,13 +133,69 @@ internal static class ColumnDeclarations
         void CheckBound(byte[]? value)
         {
             if (value is null) return;
+            token.ThrowIfCancellationRequested();
             if (stats.NanCount > 0 && stats.DistinctCount == 1) throw ParquetPruneException.Invalid();
             if ((width.HasValue && width != value.Length) || maxValues == 0 || stats.DistinctCount == 0 ||
                 (stats.NanCount.HasValue && (stats.NanCount == maxValues ||
                 (field.Type == PhysicalType.Float && float.IsNaN(BinaryPrimitives.ReadSingleLittleEndian(value))) ||
                 (field.Type == PhysicalType.Double && double.IsNaN(BinaryPrimitives.ReadDoubleLittleEndian(value))))))
                 throw ParquetPruneException.Invalid();
+            switch (annotation)
+            {
+                case LogicalType.StringType:
+                    ValidateText(value, token);
+                    break;
+                case LogicalType.DecimalType number:
+                    ValidateCoefficient(value, field.Type!.Value, number.Precision, ref decimalLimit);
+                    break;
+                case LogicalType.TimeType time:
+                    long ticks = value.Length == 4 ? BinaryPrimitives.ReadInt32LittleEndian(value) : BinaryPrimitives.ReadInt64LittleEndian(value);
+                    long day = time.Unit switch
+                    {
+                        TimeUnit.Millis => 86_400_000L,
+                        TimeUnit.Micros => 86_400_000_000L,
+                        TimeUnit.Nanos => 86_400_000_000_000L,
+                        _ => throw new NotSupportedException()
+                    };
+                    if (ticks < 0 || ticks >= day) throw ParquetPruneException.Invalid();
+                    break;
+            }
         }
+    }
+
+    private static void ValidateText(ReadOnlySpan<byte> value, CancellationToken token)
+    {
+        const int block = 64 * 1024;
+        while (value.Length > block)
+        {
+            token.ThrowIfCancellationRequested();
+            int end = block;
+            // A valid scalar can cross this boundary with at most three continuation bytes.
+            while (end > block - 3 && (value[end] & 0xc0) == 0x80) end--;
+            if (!Utf8.IsValid(value[..end])) throw ParquetPruneException.Invalid();
+            value = value[end..];
+        }
+        if (!Utf8.IsValid(value)) throw ParquetPruneException.Invalid();
+    }
+
+    private static void ValidateCoefficient(ReadOnlySpan<byte> bytes, PhysicalType type, int precision, ref BigInteger? limit)
+    {
+        if (bytes.IsEmpty) throw ParquetPruneException.Invalid();
+        // Even 2^(8n) is smaller than 10^(3n). A huge declared precision costs nothing here.
+        if (precision >= 3 * bytes.Length) return;
+        BigInteger coefficient = type switch
+        {
+            PhysicalType.Int32 => BinaryPrimitives.ReadInt32LittleEndian(bytes),
+            PhysicalType.Int64 => BinaryPrimitives.ReadInt64LittleEndian(bytes),
+            _ => new BigInteger(bytes, isBigEndian: true)
+        };
+        var magnitude = BigInteger.Abs(coefficient);
+        long bits = magnitude.GetBitLength();
+        // 3.321928 < log2(10) < 3.321929. Only overlapping bit lengths need an exact power.
+        if (bits * 1_000_000 <= precision * 3_321_928L) return;
+        if ((bits - 1) * 1_000_000 >= precision * 3_321_929L) throw ParquetPruneException.Invalid();
+        limit ??= BigInteger.Pow(10, precision);
+        if (magnitude >= limit.Value) throw ParquetPruneException.Invalid();
     }
 
     private static void ValidateScalarBounds(Statistics stats, PhysicalType type, LogicalType? annotation, bool typeOrder, long slots)

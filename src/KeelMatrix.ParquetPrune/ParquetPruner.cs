@@ -13,7 +13,7 @@ public static class ParquetPruner
 
     /// <summary>Writes a standalone projection in the original schema order. Give the operation exclusive access
     /// to both stream positions until it completes. Both streams remain open.</summary>
-    /// <remarks>Before writing, the operation checks comparable statistics and the space required for page headers in every retained and discarded column.
+    /// <remarks>Before writing, the operation checks each statistics bound against its column type, checks comparable ranges, and verifies space for page headers in every retained and discarded column.
     /// It copies selected compressed chunks without decoding their page contents.</remarks>
     /// <param name="source">A stable, readable and seekable stream containing a complete file at offset zero.</param>
     /// <param name="destination">An empty writable and seekable stream positioned at zero with separate backing storage.</param>

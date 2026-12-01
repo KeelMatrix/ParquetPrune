@@ -16,6 +16,28 @@ internal static class WriterFooterTests
         StreamTests.Assert(metadata.RowGroups.Count == 2 && group.NumRows == 2 && group.Columns.Count == 2
             && subject.PathInSchema!.Single() == "subject" && subject.EncodingStats?.Count > 0);
         var stats = subject.Statistics;
+        if (subject.Type == PhysicalType.ByteArray)
+        {
+            // A shortened text bound may end between scalars, or exactly at the end of the value.
+            Statistics Text(byte[] lower) => new()
+            {
+                MinValue = lower,
+                MaxValue = "cb"u8.ToArray(),
+                IsMinValueExact = false,
+                IsMaxValueExact = false,
+                NullCount = 0
+            };
+            var compact = Text("caf"u8.ToArray());
+            File.WriteAllBytes(Path.Combine(directory, "compact.parquet"), Variant(compact, subject.TotalUncompressedSize, subject.EncodingStats));
+            await ExpectMalformed(Variant(Text([0x63, 0x61, 0x66, 0xc3]), subject.TotalUncompressedSize, subject.EncodingStats));
+            return;
+        }
+        if (subject.Type == PhysicalType.Int64)
+        {
+            // An Arrow duration still needs a correctly encoded Parquet INT64 endpoint.
+            await ExpectMalformed(Variant(new() { MinValue = new byte[7] }, subject.TotalUncompressedSize, subject.EncodingStats));
+            return;
+        }
         if (subject.Type == PhysicalType.Double)
         {
             stats = DoubleStats(1.25, 1);
@@ -71,6 +93,7 @@ internal static class WriterFooterTests
                 Schema = metadata.Schema,
                 NumRows = metadata.NumRows,
                 CreatedBy = metadata.CreatedBy,
+                KeyValueMetadata = metadata.KeyValueMetadata,
                 ColumnOrders = omitOrder ? null : metadata.ColumnOrders
             });
             var bytes = new byte[footerStart + footer.Length + 8];
