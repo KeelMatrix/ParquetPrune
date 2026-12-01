@@ -11,9 +11,10 @@ public static class ParquetPruner
     internal const int MaxFooterBytes = 8 << 20;
     private static ReadOnlyMemory<byte> Magic { get; } = "PAR1"u8.ToArray();
 
-    /// <summary>Writes a standalone projection in the original schema order. Both streams remain open.</summary>
+    /// <summary>Writes a standalone projection in the original schema order. Give the operation exclusive access
+    /// to both stream positions until it completes. Both streams remain open.</summary>
     /// <param name="source">A stable, readable and seekable stream containing a complete file at offset zero.</param>
-    /// <param name="destination">An empty writable and seekable stream with separate backing storage.</param>
+    /// <param name="destination">An empty writable and seekable stream positioned at zero with separate backing storage.</param>
     /// <param name="columnsToKeep">One to 1,024 distinct exact column names, compared ordinally.</param>
     /// <param name="cancellationToken">Cancels metadata processing or copying. Copy-stage cancellation may leave partial output.</param>
     /// <returns>Counts and lengths for the completed projection.</returns>

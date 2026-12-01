@@ -49,7 +49,17 @@ internal static class StreamTests
             using var input = File.OpenRead(file);
             using var destination = new ObservedStream();
             var error = await Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, destination, ["id"]));
-            Assert(Enum.IsDefined(error.Error) && error.InnerException == null && error.Message.Length < 100 && destination.Writes == 0);
+            var expected = name switch
+            {
+                "arrow-field-count-bomb" or "schema-count-budget" => ParquetPruneError.LimitExceeded,
+                "ambiguous-logical-union" or "arrow-nested-type" => ParquetPruneError.UnsupportedProfile,
+                "bad-leading-magic" or "chunk-overlap" or "chunk-range-overflow" or "data-offset-outside-chunk"
+                    or "dictionary-after-data" or "duplicate-file-version" or "footer-trailing-bytes"
+                    or "invalid-utf8-name" or "wrong-schema-element-type" => ParquetPruneError.InvalidFile,
+                _ => throw new InvalidDataException("Missing refusal expectation for " + name)
+            };
+            Assert(error.Error == expected && error.InnerException == null && error.Message == new ParquetPruneException(expected).Message
+                && destination.Writes == 0);
         }
         using var empty = new ObservedStream();
         foreach (var pair in new[] { (false, true), (true, false) })

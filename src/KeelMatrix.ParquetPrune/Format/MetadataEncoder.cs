@@ -66,7 +66,7 @@ internal static class MetadataEncoder
         }
 
         // Field 7: column_orders (optional, list<ColumnOrder>)
-        if (metadata.ColumnOrders is { Count: > 0 })
+        if (metadata.ColumnOrders is not null)
         {
             writer.WriteFieldHeader(ThriftType.List, 7);
             WriteColumnOrderList(writer, metadata.ColumnOrders);

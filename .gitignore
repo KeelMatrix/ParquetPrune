@@ -14,3 +14,13 @@ TestResults/
 __pycache__/
 .venv/
 .DS_Store
+*.nupkg
+*.snupkg
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk

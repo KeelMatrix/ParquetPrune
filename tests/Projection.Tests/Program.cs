@@ -7,9 +7,19 @@ using Parquet.Data;
 if (args.Length == 0)
 {
     await StreamTests.Run();
+    await FooterAdmissionTests.Run();
     await BoundaryTests.Run();
     await FileLimitTests.Run();
     await SideEffectTests.Run();
+}
+else if (args[0] == "symbols")
+{
+    try { PackageSymbols.Verify(args[1], args[2]); }
+    catch (InvalidDataException error)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 1;
+    }
 }
 else if (args[0] == "project")
 {

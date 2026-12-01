@@ -110,9 +110,15 @@ internal static class MetadataDecoder
             var (type, fid) = reader.ReadFieldHeader();
             if (type == ThriftType.Stop) break;
 
-            if (fid != 1 || type != ThriftType.Struct || order != ColumnOrder.Undefined)
-                throw new NotSupportedException("Unsupported or ambiguous column-order member");
-            order = ColumnOrder.TypeDefined;
+            if (order != ColumnOrder.Undefined || (fid is >= 1 and <= 3 && type != ThriftType.Struct))
+                throw ParquetPruneException.Invalid();
+            order = fid switch
+            {
+                1 => ColumnOrder.TypeDefined,
+                2 => ColumnOrder.Ieee754TotalOrder,
+                3 => ColumnOrder.Int96TimestampOrder,
+                _ => throw new NotSupportedException("Unknown column order")
+            };
             SkipEmptyStruct(ref reader);
         }
 

@@ -12,7 +12,7 @@ internal static class ProfileGate
     internal static void Validate(FileMetaData meta, HashSet<string> keep, CancellationToken token)
     {
         Require(meta.Version is 1 or 2, "unknown Parquet version");
-        Require(meta.Schema.Count > 1 && meta.Schema.Count <= 1025, "schema size");
+        ValidateSchemaTree(meta.Schema);
         var root = meta.Schema[0];
         Require(root.Type is null && root.NumChildren == meta.Schema.Count - 1
             && root.RepetitionType is null or FieldRepetitionType.Required && root.TypeLength is null && root.Scale is null && root.Precision is null
@@ -30,8 +30,8 @@ internal static class ProfileGate
         }
         var signatures = fields.Select(f => keep.Contains(f.Name) ? ParquetSignature(f) : null).ToArray();
         if ((long)meta.RowGroups.Count * fields.Length > 16384) throw ParquetPruneException.Limit();
-        Require(meta.ColumnOrders is null || (meta.ColumnOrders.Count == fields.Length
-            && meta.ColumnOrders.All(o => o == ColumnOrder.TypeDefined)), "unsupported column order");
+        if (meta.ColumnOrders?.Count is int count && count != fields.Length) throw ParquetPruneException.Invalid();
+        Require(meta.ColumnOrders is null || meta.ColumnOrders.All(o => o == ColumnOrder.TypeDefined), "unsupported column order");
         if (meta.NumRows < 0 || meta.RowGroups.Any(g => g.NumRows < 0) || meta.RowGroups.Sum(g => g.NumRows) != meta.NumRows) throw ParquetPruneException.Invalid();
         foreach (var group in meta.RowGroups)
         {
@@ -46,9 +46,9 @@ internal static class ProfileGate
                     && column.PathInSchema is { Count: 1 } && column.PathInSchema[0] == fields[i].Name
                     && column.NumValues == group.NumRows)) throw ParquetPruneException.Invalid();
                 Require(column.Codec is EngineeredWood.Compression.CompressionCodec.Uncompressed or EngineeredWood.Compression.CompressionCodec.Snappy or EngineeredWood.Compression.CompressionCodec.Gzip or EngineeredWood.Compression.CompressionCodec.Zstd, "compression profile");
-                Require(column.SymbolTablePageOffset is null && column.SymbolTablePageLength is null && column.IndexPageOffset is null
-                    && column.Encodings.All(e => (int)e is >= 0 and <= 9 && (int)e != 1),
-                    "unsupported page/encoding feature");
+                Require(column.SymbolTablePageOffset is null && column.SymbolTablePageLength is null && column.IndexPageOffset is null,
+                    "unsupported page feature");
+                ColumnDeclarations.Validate(column, fields[i], meta.ColumnOrders is not null);
             }
         }
 
@@ -83,6 +83,24 @@ internal static class ProfileGate
             }
         }
 
+    }
+
+    private static void ValidateSchemaTree(IReadOnlyList<SchemaElement> schema)
+    {
+        // Each element consumes one outstanding child slot and contributes its own children.
+        long pending = 1;
+        for (int i = 0; i < schema.Count; i++)
+        {
+            var node = schema[i];
+            if (pending == 0 || node.NumChildren is < 0 || (node.Type is null && node.NumChildren is null)
+                || (node.Type is not null && (i == 0 || node.NumChildren is > 0))
+                || (i != 0 && node.RepetitionType is null)
+                || (node.Type == PhysicalType.FixedLenByteArray && node.TypeLength is null or <= 0))
+                throw ParquetPruneException.Invalid();
+            pending += (long)(node.NumChildren ?? 0) - 1;
+        }
+        if (pending != 0) throw ParquetPruneException.Invalid();
+        Require(schema.Count > 1, "empty schema");
     }
 
     internal static byte[] DecodeArrowValue(string? encoded, CancellationToken token = default)

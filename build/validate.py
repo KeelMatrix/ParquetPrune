@@ -19,6 +19,7 @@ import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = "KeelMatrix.ParquetPrune"
+REPOSITORY = "https://github.com/KeelMatrix/ParquetPrune"
 PROJECT = ROOT / "src" / PRODUCT / (PRODUCT + ".csproj")
 TEST = ROOT / "tests/Projection.Tests"
 TEST_DLL = TEST / "bin/Release/net10.0/Projection.Tests.dll"
@@ -41,20 +42,30 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def release_tag(tag):
-    require(re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag) and tag == "v" + VERSION,
+def release_tag(tag, changelog=ROOT / "CHANGELOG.md", version=VERSION):
+    require(re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag) and tag == "v" + version,
             "Tag and project version must match.")
-    headings = (ROOT / "CHANGELOG.md").read_text().splitlines()
-    target = "## [" + VERSION + "]"
+    headings = changelog.read_text(encoding="utf-8").splitlines()
+    target = "## [" + version + "]"
     entries = [i for i, heading in enumerate(headings) if heading == target or heading.startswith(target + " ")]
     require(len(entries) == 1, "The changelog must have one entry for the tag.")
     start = entries[0]
     match = re.fullmatch(re.escape(target) + r" - (\d{4}-\d{2}-\d{2})", headings[start])
     require(match and date.fromisoformat(match[1]) <= date.today(), "Finalize the changelog date before tagging.")
-    stop = next((i for i in range(start + 1, len(headings)) if headings[i].startswith("## ")), len(headings))
-    release_notes = "\n".join(headings[start + 1:stop]).strip()
-    require(release_notes and not re.search(r"\b(planned|unreleased|TBD|not yet published)\b", release_notes, re.I),
+    stop = next((i for i in range(start + 1, len(headings)) if re.match(r"^## \[(?:Unreleased|\d+\.\d+\.\d+[^\]]*)\]", headings[i])), len(headings))
+    release_notes = re.sub(r"<!--.*?-->", "", "\n".join(headings[start + 1:stop]), flags=re.S).strip()
+    require(release_notes and not re.search(r"\b(planned|unreleased|TBD|TODO|not yet published)\b", release_notes, re.I),
             "Finalize the release notes before tagging.")
+    if version == "0.1.0":
+        lines = [line.strip() for line in release_notes.splitlines() if line.strip()]
+        require(lines[0] == "### Added" and len(lines) > 1 and
+                not any(line.startswith("#") for line in lines[1:]) and
+                re.search(r"^[-*+]\s+[^\n]*\w", release_notes, re.M) and
+                not re.search(r"^[-*+][^\w\n]*$", release_notes, re.M),
+                "The first release needs one Added section containing capability bullets.")
+        history = (r"\b(now|no longer|previously|formerly|used to|fixes|corrected|resolved|addressed|"
+                   r"this removes|changed from)\b|(?:^[-*+]\s+|\bwas |\bwe )fixed\b(?![- ](?:width|size|length|limits?)\b)")
+        require(not re.search(history, release_notes, re.I | re.M), "Describe first-release capabilities without remediation history.")
 
 
 def ignore_rules(rules):
@@ -72,8 +83,11 @@ def verify_tree():
         pass
     else:
         raise AssertionError("Missing ignore rule passed validation.")
-    for path in [".vs/test", "src/app/Properties/launchSettings.json", "a.suo", "tests/TestResults/log.txt"]:
-        call("git", "check-ignore", "--no-index", "-q", path)
+    ignored = [".vs/test", "src/app/Properties/launchSettings.json", "a.suo", "tests/TestResults/log.txt",
+               *(prefix + name for prefix in ("", "local/feed/") for name in
+                 ("a.nupkg", "a.snupkg", ".env", ".env.local", "cert.pfx", "cert.p12", "local.pem", "local.key", "sign.snk"))]
+    matched = call("git", "check-ignore", "--no-index", "--", *ignored, capture=True).splitlines()
+    require(set(ignored) == set(matched), "Local IDE, package or credential paths would be staged.")
     paths = call("git", "ls-files", "-z", capture=True).split("\0")
     secret = re.compile(rb"-----BEGIN (?:OPENSSH|RSA|EC|DSA) PRIVATE KEY-----|(?:gh[pousr]_|github_pat_)[a-zA-Z0-9_]{25,}")
     for name in filter(None, paths):
@@ -81,15 +95,45 @@ def verify_tree():
         require(path.name not in {".env", ".env.local"} and path.suffix not in {".pfx", ".key", ".snk"}, "Unexpected credential file.")
         if path.suffix not in {".png", ".parquet"} and path.is_file():
             require(not secret.search(path.read_bytes()), "Credential pattern in a tracked file.")
-    manifest = json.loads((ROOT / "keelmatrix.website.json").read_text())
-    require(manifest == {"schemaVersion": 1, "packages": {PRODUCT: {"visibility": "public-product", "role": "primary"}}},
-            "Website package classification differs.")
+    projects = call("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.csproj", capture=True)
+    fields = "IsPackable,PackageId,PackageTags,RepositoryType,RepositoryUrl,PackageProjectUrl"
+    evaluated = [json.loads(call("dotnet", "msbuild", path, "-getProperty:" + fields, capture=True))["Properties"]
+                 for path in filter(None, projects.split("\0"))]
+    check_catalog([p for p in evaluated if p["IsPackable"].lower() == "true"], catalog())
+
+
+def catalog():
+    return json.loads((ROOT / "keelmatrix.website.json").read_text(encoding="utf-8"))
+
+
+def check_tags(tags, entry):
+    expected = {"keelmatrix-" + entry["visibility"], "keelmatrix-" + entry["role"]}
+    sentinels = {"keelmatrix-public-product", "keelmatrix-internal-package", "keelmatrix-primary", "keelmatrix-component"}
+    require(set(tags) & sentinels == expected, "Package tags disagree with the catalog entry.")
+
+
+def check_catalog(projects, manifest):
+    entries = {PRODUCT: {"visibility": "public-product", "role": "primary"}}
+    require(manifest == {"schemaVersion": 1, "packages": entries}, "Website package classification differs.")
+    require(sorted(p["PackageId"] for p in projects) == sorted(entries), "Packable projects and catalog IDs differ.")
+    for project in projects:
+        check_tags(project["PackageTags"].split(";"), entries[project["PackageId"]])
+        require(project["PackageProjectUrl"] == project["RepositoryUrl"] == REPOSITORY and project["RepositoryType"] == "git",
+                "Package source differs from the canonical repository.")
+
+
+def package_identity(metadata, commit):
+    require(metadata.findtext("{*}id") == PRODUCT and metadata.findtext("{*}version") == VERSION, "Package identity differs.")
+    repo = metadata.findall("{*}repository")
+    require(len(repo) == 1 and repo[0].get("type") == "git" and repo[0].get("url") == REPOSITORY
+            and repo[0].get("commit") == commit, "Package source identity differs.")
 
 
 def inspect_packages(directory, iconless):
     require({f.name for f in directory.iterdir()} == {PACKAGE, SYMBOLS}, "Unexpected artifact set.")
     icon = "icon.png"
     prefix = "lib/net10.0/" + PRODUCT
+    commit = call("git", "rev-parse", "HEAD", capture=True)
     with ZipFile(directory / PACKAGE) as package:
         names = package.namelist()
         data = ET.fromstring(package.read(PRODUCT + ".nuspec")).find("{*}metadata")
@@ -101,7 +145,8 @@ def inspect_packages(directory, iconless):
         project = ET.parse(PROJECT)
         require(metadata["description"].text == project.findtext(".//Description"), "Description differs.")
         require(set(metadata["tags"].text.split()) == set(project.findtext(".//PackageTags").split(";")), "Package tags differ.")
-        require(metadata["repository"].get("commit") == call("git", "rev-parse", "HEAD", capture=True), "Source commit differs.")
+        check_tags(metadata["tags"].text.split(), catalog()["packages"][PRODUCT])
+        package_identity(data, commit)
         group = data.findall("{*}dependencies/{*}group")
         require(len(group) == 1 and group[0].get("targetFramework") == "net10.0" and
                 [(p.get("id"), p.get("version")) for p in group[0]] == [("Apache.Arrow", "[23.0.0]")],
@@ -126,10 +171,11 @@ def inspect_packages(directory, iconless):
                 re.fullmatch(r"package/services/metadata/core-properties/nuget\.psmdcp", extra[0]), "Unexpected package content.")
     with ZipFile(directory / SYMBOLS) as symbols:
         names = symbols.namelist()
-        require(prefix + ".pdb" in names and symbols.read(prefix + ".pdb")[:4] == b"BSJB", "Missing portable PDB.")
-        require(all(n in {prefix + ".pdb", PRODUCT + ".nuspec", "_rels/.rels", "[Content_Types].xml"} or
-                    re.fullmatch(r"package/services/metadata/core-properties/nuget\.psmdcp", n) for n in names),
-                "Unexpected symbol package content.")
+        required = {prefix + ".pdb", PRODUCT + ".nuspec", "_rels/.rels", "[Content_Types].xml",
+                    "package/services/metadata/core-properties/nuget.psmdcp"}
+        require(len(names) == len(required) and set(names) == required, "Incomplete or duplicate symbol package content.")
+        package_identity(ET.fromstring(symbols.read(PRODUCT + ".nuspec")).find("{*}metadata"), commit)
+    call("dotnet", TEST_DLL, "symbols", directory / PACKAGE, directory / SYMBOLS)
 
 
 def smoke(directory, temp):
@@ -169,6 +215,7 @@ def validate(iconless, tag):
         require(not iconless, "Release requires the standard archive.")
         release_tag(tag)
     verify_tree()
+    call(sys.executable, ROOT / "build/test_validation.py")
     call("dotnet", "restore", "ParquetPrune.slnx", "--locked-mode", "--configfile", "NuGet.config")
     call("dotnet", "format", "ParquetPrune.slnx", "--verify-no-changes", "--no-restore", "--severity", "warn")
     call("dotnet", "build", "ParquetPrune.slnx", "-c", "Release", "--no-restore", "-p:ContinuousIntegrationBuild=true")
@@ -188,6 +235,7 @@ def validate(iconless, tag):
         call("dotnet", "pack", PROJECT, "-c", "Release", "--no-build", "--no-restore", "-o", packages,
              "-p:ContinuousIntegrationBuild=true", "-p:LocalIconlessPack=" + str(iconless).lower())
         inspect_packages(packages, iconless)
+        call(sys.executable, ROOT / "build/test_validation.py", "symbols", packages, *(["--local-iconless"] if iconless else []))
         smoke(packages, temp)
         dest = artifacts / ("local-iconless" if iconless else "packages")
         dest.mkdir(exist_ok=True)

@@ -1,1 +1,23 @@
 #nullable enable
+KeelMatrix.ParquetPrune.ParquetPruneError
+KeelMatrix.ParquetPrune.ParquetPruneError.InvalidFile = 1 -> KeelMatrix.ParquetPrune.ParquetPruneError
+KeelMatrix.ParquetPrune.ParquetPruneError.LimitExceeded = 3 -> KeelMatrix.ParquetPrune.ParquetPruneError
+KeelMatrix.ParquetPrune.ParquetPruneError.UnsupportedProfile = 2 -> KeelMatrix.ParquetPrune.ParquetPruneError
+KeelMatrix.ParquetPrune.ParquetPruneException
+KeelMatrix.ParquetPrune.ParquetPruneException.Error.get -> KeelMatrix.ParquetPrune.ParquetPruneError
+KeelMatrix.ParquetPrune.ParquetPruner
+KeelMatrix.ParquetPrune.ParquetPruneResult
+KeelMatrix.ParquetPrune.ParquetPruneResult.InputBytes.get -> long
+KeelMatrix.ParquetPrune.ParquetPruneResult.InputBytes.init -> void
+KeelMatrix.ParquetPrune.ParquetPruneResult.InputColumnCount.get -> int
+KeelMatrix.ParquetPrune.ParquetPruneResult.InputColumnCount.init -> void
+KeelMatrix.ParquetPrune.ParquetPruneResult.OutputBytes.get -> long
+KeelMatrix.ParquetPrune.ParquetPruneResult.OutputBytes.init -> void
+KeelMatrix.ParquetPrune.ParquetPruneResult.OutputColumnCount.get -> int
+KeelMatrix.ParquetPrune.ParquetPruneResult.OutputColumnCount.init -> void
+KeelMatrix.ParquetPrune.ParquetPruneResult.ParquetPruneResult(long RowCount, int RowGroupCount, int InputColumnCount, int OutputColumnCount, long InputBytes, long OutputBytes) -> void
+KeelMatrix.ParquetPrune.ParquetPruneResult.RowCount.get -> long
+KeelMatrix.ParquetPrune.ParquetPruneResult.RowCount.init -> void
+KeelMatrix.ParquetPrune.ParquetPruneResult.RowGroupCount.get -> int
+KeelMatrix.ParquetPrune.ParquetPruneResult.RowGroupCount.init -> void
+static KeelMatrix.ParquetPrune.ParquetPruner.PruneAsync(System.IO.Stream! source, System.IO.Stream! destination, System.Collections.Generic.IReadOnlyList<string!>! columnsToKeep, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<KeelMatrix.ParquetPrune.ParquetPruneResult!>!

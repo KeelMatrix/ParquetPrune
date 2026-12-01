@@ -7,10 +7,12 @@ internal static class ChunkAdmission
     internal static void Validate(FileMetaData meta, long bodyEnd, CancellationToken token)
     {
         var ranges = new List<(long Start, long End)>();
-        foreach (var rg in meta.RowGroups)
+        for (int g = 0; g < meta.RowGroups.Count; g++)
         {
+            var rg = meta.RowGroups[g];
             token.ThrowIfCancellationRequested();
-            if (rg.TotalByteSize < 0 || rg.TotalCompressedSize is < 0) throw new InvalidDataException("Negative group sizes");
+            if (rg.Ordinal is short ordinal && ordinal != g) throw ParquetPruneException.Invalid();
+            long raw = 0, compressed = 0;
             foreach (var c in rg.Columns)
             {
                 var m = c.MetaData ?? throw new InvalidDataException("Missing metadata");
@@ -29,7 +31,11 @@ internal static class ChunkAdmission
                 AddIndex(c.ColumnIndexOffset, c.ColumnIndexLength);
                 if (m.BloomFilterOffset != null && m.BloomFilterLength == null) throw new NotSupportedException();
                 AddIndex(m.BloomFilterOffset, m.BloomFilterLength);
+                raw = checked(raw + m.TotalUncompressedSize);
+                compressed = checked(compressed + m.TotalCompressedSize);
             }
+            if (raw != rg.TotalByteSize || (rg.TotalCompressedSize.HasValue && rg.TotalCompressedSize != compressed))
+                throw ParquetPruneException.Invalid();
         }
         ranges.Sort((a, b) => a.Start.CompareTo(b.Start));
         for (int i = 1; i < ranges.Count; i++) if (ranges[i].Start < ranges[i - 1].End)

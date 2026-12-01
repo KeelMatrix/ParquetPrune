@@ -31,9 +31,9 @@ Reading the result with PyArrow yields the rows below.
 | null | b |
 | 3 | null |
 
-Supply separate backing storage, a readable seekable source, and an empty writable seekable destination positioned at zero. Keep the source stable and grant the operation exclusive access to both positions. It reads the complete file from offset zero, leaves both streams open, and finishes at the end of the destination.
+Supply separate backing storage, a readable seekable source containing a complete file at offset zero, and an empty writable seekable destination positioned at zero. Keep the source stable and grant the operation exclusive access to both positions. It reads the magic bytes, footer and selected compressed chunks, leaves both streams open, and finishes at the end of the destination.
 
-Duplicate or missing selected names produce an argument error. A controlled file refusal reports `InvalidFile`, `UnsupportedProfile`, or `LimitExceeded` through `ParquetPruneException.Error` and leaves the destination empty. Once writing begins, cancellation or a stream failure can leave partial output. Publish the result only after success. [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
+Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. Check the source for corruption on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
 
 ## Privacy and security
 

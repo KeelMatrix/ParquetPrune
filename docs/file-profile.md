@@ -1,6 +1,8 @@
-# Supported file profile
+# Supported file profile for 0.1.0
 
 A complete source has PAR1 at both ends, FileMetaData version 1 or 2, an unannotated flat root and unique leaf names. Names use ordinal comparison, including case and Unicode composition. Select 1–1,024 distinct nonempty names. Keeping all columns still normalizes the footer.
+
+When present, the column-order list must contain one type-defined entry per leaf. A legacy-only DECIMAL annotation on a discarded field must specify both precision and scale, including an explicit zero scale when applicable.
 
 | Leaf | Retain or discard |
 | --- | --- |
@@ -13,6 +15,8 @@ A complete source has PAR1 at both ends, FileMetaData version 1 or 2, an unannot
 The source can have zero row groups or an empty dictionary-only group. All columns, including discarded ones, must have internal chunks with the declared type, single-name path and row-group value count. Every declared chunk and optional index range must fit in the file body, be disjoint, and include its declared pages. A Bloom filter needs both an offset and a length. Unsupported codecs, external column files, repeated or nested fields, symbol-table pages, index pages, encryption and unknown structural metadata cause refusal. Supported page encodings are the known Parquet values 0–9 except GROUP_VAR_INT. The library copies pages without decoding or checking their payload or CRC.
 
 File application metadata can be absent or contain one `ARROW:schema` value. Its schema-only IPC message must be little-endian V4/V5 with flat fields. Field names, order and nullability must agree everywhere and retained types must have equivalent scalar semantics. Schema, message and field custom metadata, features, logical dictionaries and child fields are outside the profile. Column key/value metadata is refused.
+
+Admission reconciles each group's declared byte totals with all of its chunks and checks its zero-based ordinal when supplied. Column statistics must fit the field's physical representation and the counts possible in that group. Page encodings must suit the physical type and page role and agree with the chunk's encoding declarations. These checks cover retained and discarded columns using footer information.
 
 The projected file keeps selected fields, field IDs, nullability, annotations, compressed chunk bytes, row ordering and groups, column orders where present, statistics and encoding statistics. Its footer omits application metadata, page and offset indexes, Bloom filters, sorting hints and redundant size statistics. Its writer identity is `KeelMatrix.ParquetPrune 0.1.0`.
 
@@ -56,4 +60,14 @@ static async Task ProjectAsync(Stream source, string finalPath, CancellationToke
 }
 ```
 
-Missing names or invalid streams produce argument errors. A malformed file, unsupported feature or protective limit yields a bounded `ParquetPruneException` before the first write. The package observes the caller's cancellation token before metadata processing, during bounded loops and before asynchronous copying. Caller I/O errors propagate. A failure or cancellation during copying can leave a partial file. The caller controls retries, stream lifetime, publication, cleanup and retention.
+| Failure | Caller action |
+| --- | --- |
+| Argument error | Check the exact column names, distinct backing storage, stream capabilities and initial destination length and position. |
+| `ParquetPruneException.Error == InvalidFile` | Obtain a consistent, complete export from the source writer. |
+| `UnsupportedProfile` | Use a reader that supports the declared feature, or export a file within this profile. |
+| `LimitExceeded` | Check the limits above. Split or reduce the source at its writer. |
+| Cancellation or stream I/O failure | Discard the staging output. Resolve the cancellation or storage error before retrying with a fresh destination. |
+
+Controlled admission errors precede the first destination write. Cancellation is observed during admission and copying. Both streams remain open on every outcome.
+
+Changes to supported files or refusal behavior require updated compatibility fixtures, comparisons with both independent readers, and a changelog entry for consumers. [Contributor instructions](../CONTRIBUTING.md)
