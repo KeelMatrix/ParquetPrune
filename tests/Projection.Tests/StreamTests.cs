@@ -1,14 +1,37 @@
 using KeelMatrix.ParquetPrune;
 
-internal sealed class ObservedStream : MemoryStream
+internal sealed class ObservedStream : Stream
 {
+    private readonly MemoryStream contents = new();
     internal int Writes { get; private set; }
     internal Action<int>? OnWrite { get; init; }
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
+    internal byte[] ToArray() => contents.ToArray();
+    public override bool CanRead => contents.CanRead;
+    public override bool CanWrite => contents.CanWrite;
+    public override bool CanSeek => contents.CanSeek;
+    public override long Length => contents.Length;
+    public override long Position { get => contents.Position; set => contents.Position = value; }
+    public override void Flush() => contents.Flush();
+    public override long Seek(long offset, SeekOrigin origin) => contents.Seek(offset, origin);
+    public override void SetLength(long value) => contents.SetLength(value);
+    public override int Read(byte[] buffer, int offset, int count) => contents.Read(buffer, offset, count);
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+    public override void Write(ReadOnlySpan<byte> data)
     {
         Writes++;
         OnWrite?.Invoke(Writes);
-        return base.WriteAsync(data, token);
+        contents.Write(data);
+    }
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        Write(data.Span);
+        return ValueTask.CompletedTask;
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) contents.Dispose();
+        base.Dispose(disposing);
     }
 }
 

@@ -47,8 +47,17 @@ else if (args[0] == "refuse")
     await using var input = File.OpenRead(args[1]);
     using var output = new ObservedStream();
     try { await ParquetPruner.PruneAsync(input, output, args[3..]); }
-    catch (ParquetPruneException e) when ((args[2] == "any" || e.Error.ToString() == args[2]) && output.Writes == 0)
+    catch (ParquetPruneException e) when (args[2] == "any" || e.Error.ToString() == args[2])
     {
+        string expected = e.Error switch
+        {
+            ParquetPruneError.InvalidFile => "The Parquet file is malformed.",
+            ParquetPruneError.UnsupportedProfile => "The file uses an unsupported Parquet feature.",
+            ParquetPruneError.LimitExceeded => "The file exceeds a projection limit.",
+            _ => throw new InvalidDataException("Unexpected rejection category.")
+        };
+        if (e.Message != expected || e.InnerException != null || output.Writes != 0 || output.Length != 0)
+            throw new InvalidDataException("Expected a fixed diagnostic and an untouched destination.");
         Console.WriteLine(e.Error);
         return;
     }

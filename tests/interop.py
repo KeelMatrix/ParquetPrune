@@ -1,5 +1,6 @@
 """Compare projection results with released readers. Run from the repository root."""
 import argparse
+import base64
 import datetime
 import decimal
 import hashlib
@@ -173,6 +174,8 @@ def standard(directory):
         counts[1] += cells
     assert counts == [len(historical), 600105], counts
     print(f"Historical output controls: {counts[0]} chunk hashes, {counts[1]} decoded cells", flush=True)
+    subset_controls(directory)
+    parser_controls(directory)
 
     types = [pa.bool_(), pa.int8(), pa.uint8(), pa.int16(), pa.uint16(), pa.int32(), pa.uint32(),
              pa.int64(), pa.uint64(), pa.float32(), pa.float64(), pa.string(), pa.binary(), pa.binary(4)]
@@ -235,6 +238,97 @@ def standard(directory):
     pq.write_table(pa.Table.from_arrays([keep], schema=pa.schema([f])), src)
     run("refuse", src, "UnsupportedProfile", "id")
     print("Scalar, codec, page, omitted-column and metadata cases passed", flush=True)
+
+
+def subset_controls(directory):
+    # These saved outputs supply the values, nullability and group boundaries.
+    # Re-encode a full input so that every projection actually skips a middle column.
+    for name in ["scalars-arrow", "scalars-no-arrow", "required", "snappy", "gzip", "zstd"]:
+        with pq.ParquetFile(COMPATIBILITY / (name + ".parquet")) as seed:
+            names = seed.schema_arrow.names
+            schema = seed.schema_arrow.insert(1, pa.field("omit", pa.int32(), nullable=False))
+            source = directory / (name + "-full.parquet")
+            codec = seed.metadata.row_group(0).column(0).compression
+            page = "2.0" if name in ("scalars-arrow", "required", "zstd") else "1.0"
+            with pq.ParquetWriter(source, schema, compression=codec, store_schema=name != "scalars-no-arrow",
+                                  data_page_version=page, use_dictionary=page == "1.0",
+                                  column_encoding={"bool": "PLAIN"} if name == "scalars-arrow" else None) as writer:
+                for group in range(seed.num_row_groups):
+                    values = seed.read_row_group(group)
+                    omitted = pa.array(range(values.num_rows), type=pa.int32())
+                    writer.write_table(values.add_column(1, schema.field("omit"), omitted))
+            chunks, cells, _ = check(source, directory / (name + "-subset.parquet"), names)
+            assert chunks == seed.num_row_groups * len(names) and cells == seed.metadata.num_rows * len(names)
+            print(f"{name} subset: {chunks} retained chunk hashes, {cells} decoded cells", flush=True)
+
+
+def parser_controls(directory):
+    marker = "conformance_field_marker"
+    table = pa.table({marker: ["a", "b"], "id": [1, 2]})
+    source = directory / "parser-control.parquet"
+
+    def accept_source():
+        for name in table.column_names:
+            check(source, directory / "parser-projection.parquet", [name])
+
+    def reject(case, path, category):
+        for name in table.column_names:
+            assert run("refuse", path, category, name) == category, (case, name)
+        print(f"{case}: {category} for both selections, fixed diagnostic and zero output", flush=True)
+
+    # A metadata-only file has exactly the declared footer between its two sentinels.
+    pq.write_metadata(table.schema, source)
+    accept_source()
+    original = source.read_bytes()
+    assert struct.unpack_from("<I", original, len(original) - 8)[0] == len(original) - 12
+    truncated = directory / "truncated-footer.parquet"
+    truncated.write_bytes(original[:-9] + original[-8:])
+    reject("truncated declared footer", truncated, "InvalidFile")
+
+    # Locate the writer's Compact Protocol fields using the unique column name.
+    # The schema declares UTF8 plus a STRING union; the chunk declares codec NONE.
+    pq.write_table(table, source, compression="NONE", store_schema=False)
+    accept_source()
+    original = source.read_bytes()
+    footer_length = struct.unpack_from("<I", original, len(original) - 8)[0]
+    footer_start = len(original) - 8 - footer_length
+    footer = original[footer_start:-8]
+    for case, known, unknown in [
+        ("unknown logical annotation", b"\x25\x00\x4c\x1c\x00", b"\x25\x00\x4c\x0c\x7e\x00"),
+        ("unknown compression codec", b"\x15\x00", b"\x15\x7e"),
+    ]:
+        anchor = marker.encode("ascii")
+        assert footer.count(anchor + known) == 1
+        changed = footer.replace(anchor + known, anchor + unknown)
+        path = directory / (case + ".parquet")
+        path.write_bytes(original[:footer_start] + changed + struct.pack("<I", len(changed)) + original[-4:])
+        reject(case, path, "UnsupportedProfile")
+
+    def write_schema(path, envelope):
+        with pq.ParquetWriter(path, table.schema, store_schema=False) as writer:
+            writer.add_key_value_metadata({"ARROW:schema": base64.b64encode(envelope)})
+            writer.write_table(table)
+
+    envelope = table.schema.serialize().to_pybytes()
+    write_schema(source, envelope)
+    accept_source()
+    assert struct.unpack_from("<iI", envelope) == (-1, len(envelope) - 8)
+    # An IPC schema root outside its message, then a field-name vector ending past it.
+    root = bytearray(envelope)
+    struct.pack_into("<I", root, 8, len(root) - 8)
+    vector = bytearray(envelope)
+    field_name = marker.encode("ascii")
+    assert vector.count(field_name) == 1
+    start = vector.index(field_name)
+    assert struct.unpack_from("<I", vector, start - 4)[0] == len(field_name)
+    struct.pack_into("<I", vector, start - 4, len(vector) - start + 1)
+    nested = pa.schema([(marker, pa.list_(pa.string())), ("id", pa.int64())]).serialize().to_pybytes()
+    for case, value, category in [("Arrow root offset", root, "InvalidFile"),
+                                  ("Arrow field-name vector extent", vector, "InvalidFile"),
+                                  ("Arrow nested child", nested, "UnsupportedProfile")]:
+        path = directory / (case + ".parquet")
+        write_schema(path, value)
+        reject(case, path, category)
 
 
 def limits(directory):
