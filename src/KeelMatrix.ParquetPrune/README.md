@@ -2,6 +2,10 @@
 
 Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. The .NET 10 library supports flat scalar files with UNCOMPRESSED, SNAPPY, GZIP or ZSTD chunks. Before writing, it checks each statistics bound against its column type, including in discarded columns. It also checks comparable ranges and the space required for page headers. It refuses nested schemas, retained decimal and temporal columns, and custom application metadata.
 
+## Platform support
+
+ParquetPrune 0.1.0 supports Windows Server 2025 x64, Debian 13 x64 and macOS 15 arm64 on .NET 10. Windows 11 x64 was not tested. The library uses managed .NET stream APIs and is expected to work on Windows 11 x64 with .NET 10.
+
 ## Install
 
 ```sh

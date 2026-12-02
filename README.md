@@ -2,13 +2,17 @@
 
 Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. Use it when a consumer needs a smaller physical file and the retained data must keep its original encoding, compression and row-group boundaries.
 
+## Platform support
+
+ParquetPrune 0.1.0 supports Windows Server 2025 x64, Debian 13 x64 and macOS 15 arm64 on .NET 10. Windows 11 x64 was not tested. The library uses managed .NET stream APIs and is expected to work on Windows 11 x64 with .NET 10.
+
 ## Install
 
 ```sh
 dotnet add package KeelMatrix.ParquetPrune --version 0.1.0
 ```
 
-The library targets .NET 10. Give it a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks each statistics bound against its column type, including in discarded columns. It also checks comparable ranges and the space required for page headers. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
+Give the library a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks each statistics bound against its column type, including in discarded columns. It also checks comparable ranges and the space required for page headers. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
 
 ## Quick Start
 
