@@ -1,12 +1,20 @@
 # KeelMatrix.ParquetPrune
 
+![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)
+
 Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. Use it when a consumer needs a smaller physical file and the retained data must keep its original encoding, compression and row-group boundaries.
+
+> [!IMPORTANT]
+> This project is currently under active development and has not yet
+> been released. The NuGet package is not available at this time.
+> Installation instructions are provided in anticipation of the first
+> public release.
 
 ## Platform support
 
 ParquetPrune 0.1.0 supports Windows Server 2025 x64, Debian 13 x64 and macOS 15 arm64 on .NET 10. Windows 11 x64 was not tested. The library uses managed .NET stream APIs and is expected to work on Windows 11 x64 with .NET 10.
 
-## Install
+## Installation (Coming Soon)
 
 ```sh
 dotnet add package KeelMatrix.ParquetPrune --version 0.1.0

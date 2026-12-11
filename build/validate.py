@@ -42,6 +42,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def finalized_readme(text, source, *, root=False):
+    # Markdown block quotes can wrap the same notice across multiple lines.
+    plain = " ".join(re.sub(r"(?m)^[ \t]*>[ \t]?", "", text).split()).casefold()
+    for marker, wording in (
+        ("notice", "this project is currently under active development and has not yet been released"),
+        ("notice", "the nuget package is not available at this time"),
+        ("notice", "installation instructions are provided in anticipation of the first public release"),
+        ("badge", "status-unreleased-yellow"),
+        ("badge", "status: unreleased"),
+        ("heading", "installation (coming soon)"),
+    ):
+        require(wording not in plain, f"{source} contains the unreleased {marker}.")
+    if root:
+        require("## Install" in (line.rstrip() for line in text.splitlines()), f"{source} needs the ## Install heading.")
+
+
 def release_tag(tag, changelog=ROOT / "CHANGELOG.md", version=VERSION):
     require(re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag) and tag == "v" + version,
             "Tag and project version must match.")
@@ -219,11 +235,7 @@ def smoke(directory, temp):
     call("dotnet", TEST_DLL, "compare", fixture, output, "id", "name")
 
 
-def validate(iconless, tag):
-    os.environ.update(KEELMATRIX_NO_TELEMETRY="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
-    if tag:
-        require(not iconless, "Release requires the standard archive.")
-        release_tag(tag)
+def build_packages(packages, temp, iconless):
     verify_tree()
     call(sys.executable, ROOT / "build/test_validation.py")
     call("dotnet", "restore", "ParquetPrune.slnx", "--locked-mode", "--configfile", "NuGet.config")
@@ -237,18 +249,29 @@ def validate(iconless, tag):
     require(bool(audit.get("projects")) and not audit.get("problems") and not any(pkg.get("vulnerabilities") for p in audit["projects"]
             for framework in p.get("frameworks", []) for key in ["topLevelPackages", "transitivePackages"]
             for pkg in framework.get(key, [])), "Dependency audit reported a problem.")
-    artifacts = ROOT / "artifacts"
-    artifacts.mkdir(exist_ok=True)
+    call("dotnet", "pack", PROJECT, "-c", "Release", "--no-build", "--no-restore", "-o", packages,
+         "-p:ContinuousIntegrationBuild=true", "-p:LocalIconlessPack=" + str(iconless).lower())
+    inspect_packages(packages, iconless)
+    call(sys.executable, ROOT / "build/test_validation.py", "packages", packages, *(["--local-iconless"] if iconless else []))
+    smoke(packages, temp)
+
+
+def validate(iconless, tag):
+    os.environ.update(KEELMATRIX_NO_TELEMETRY="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    if tag is not None:
+        require(not iconless, "Release requires the standard archive.")
+        release_tag(tag, ROOT / "CHANGELOG.md")
+        finalized_readme((ROOT / "README.md").read_text(encoding="utf-8-sig"), "Root README", root=True)
     with tempfile.TemporaryDirectory() as scratch:
         temp = Path(scratch)
         packages = temp / "feed"
-        call("dotnet", "pack", PROJECT, "-c", "Release", "--no-build", "--no-restore", "-o", packages,
-             "-p:ContinuousIntegrationBuild=true", "-p:LocalIconlessPack=" + str(iconless).lower())
-        inspect_packages(packages, iconless)
-        call(sys.executable, ROOT / "build/test_validation.py", "symbols", packages, *(["--local-iconless"] if iconless else []))
-        smoke(packages, temp)
-        dest = artifacts / ("local-iconless" if iconless else "packages")
-        dest.mkdir(exist_ok=True)
+        build_packages(packages, temp, iconless)
+        if tag is not None:
+            # inspect_packages requires the nuspec readme to be this exact entry.
+            with ZipFile(packages / PACKAGE) as archive:
+                finalized_readme(archive.read("README.md").decode("utf-8-sig"), "Packed README")
+        dest = ROOT / "artifacts" / ("local-iconless" if iconless else "packages")
+        dest.mkdir(parents=True, exist_ok=True)
         for filename in [PACKAGE, SYMBOLS]:
             shutil.copyfile(packages / filename, dest / filename)
             print(filename, hashlib.sha256((dest / filename).read_bytes()).hexdigest(), flush=True)

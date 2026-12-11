@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
@@ -115,8 +116,66 @@ def symbol_controls(directory, iconless):
     print("Archive completeness, source identity and unrelated portable PDB controls passed.", flush=True)
 
 
+def release_readme_controls(directory):
+    markers = {
+        "notice": ("> [!IMPORTANT]\n> This project is currently under active development and has not yet\n"
+                   "> been released. The NuGet package is not available at this time.\n"
+                   "> Installation instructions are provided in anticipation of the first\n> public release."),
+        "badge": "![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)",
+        "heading": "## Installation (Coming Soon)",
+    }
+    case = unittest.TestCase()
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / "CHANGELOG.md").write_text(f"## [{v.VERSION}] - 2025-01-01\n\n### Added\n\n- Projects columns.",
+                                           encoding="utf-8")
+        readme = root / "README.md"
+        ready = ("# ParquetPrune\n\n> [!IMPORTANT]\n> Use separate streams.\n\n## Install\n\n"
+                 f"```sh\ndotnet add package {v.PRODUCT} --version {v.VERSION}\n```\n")
+        staged = root / "artifacts/packages"
+        packed_marker = None
+
+        # Reuse the real build output. Exercise validate() from its tag checks to
+        # the artifact handoff without rebuilding the library for every variation.
+        def use_built_packages(feed, temp, iconless):
+            feed.mkdir()
+            shutil.copyfile(directory / v.SYMBOLS, feed / v.SYMBOLS)
+            if packed_marker is None:
+                shutil.copyfile(directory / v.PACKAGE, feed / v.PACKAGE)
+                return
+            with ZipFile(directory / v.PACKAGE) as src, ZipFile(feed / v.PACKAGE, "w") as dst:
+                for entry in src.infolist():
+                    data = src.read(entry)
+                    if entry.filename == "README.md":
+                        data += ("\n" + packed_marker + "\n").encode("utf-8")
+                    dst.writestr(entry, data)
+
+        with patch.object(v, "ROOT", root), patch.object(v, "build_packages", use_built_packages):
+            tag = "v" + v.VERSION
+            for name, marker in markers.items():
+                for source in ("Root", "Packed"):
+                    packed_marker = marker if source == "Packed" else None
+                    readme.write_text(ready + (marker if source == "Root" else ""), encoding="utf-8")
+                    with case.assertRaisesRegex(ValueError, f"{source} README contains the unreleased {name}"):
+                        v.validate(False, tag)
+                    case.assertFalse(staged.exists(), "A rejected release staged artifacts.")
+            packed_marker = None
+            readme.write_text("# ParquetPrune\n", encoding="utf-8")
+            with case.assertRaisesRegex(ValueError, "Root README needs the ## Install heading"):
+                v.validate(False, tag)
+            readme.write_text(ready, encoding="utf-8")
+            v.validate(False, tag)
+            for name in (v.PACKAGE, v.SYMBOLS):
+                case.assertEqual((staged / name).read_bytes(), (directory / name).read_bytes())
+    print("Each marker blocked the release on either README. Finalized inputs staged the original archives.", flush=True)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["symbols"]:
-        symbol_controls(Path(sys.argv[2]), "--local-iconless" in sys.argv[3:])
+    if sys.argv[1:2] in (["symbols"], ["packages"]):
+        directory = Path(sys.argv[2])
+        iconless = "--local-iconless" in sys.argv[3:]
+        symbol_controls(directory, iconless)
+        if sys.argv[1] == "packages" and not iconless:
+            release_readme_controls(directory)
     else:
         unittest.main()
