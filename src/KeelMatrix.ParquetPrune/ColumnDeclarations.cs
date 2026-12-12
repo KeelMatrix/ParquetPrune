@@ -23,7 +23,8 @@ internal static class ColumnDeclarations
             declared |= 1 << (int)encoding;
             canEncodeValues |= values;
         }
-        if (declared == 0 || (!canEncodeValues && column.NumValues > 0)) throw ParquetPruneException.Invalid();
+        if ((declared == 0 && column.TotalCompressedSize != 0) || (!canEncodeValues && column.NumValues > 0))
+            throw ParquetPruneException.Invalid();
         const int dictionaryValues = (1 << (int)Encoding.Plain) | (1 << (int)Encoding.PlainDictionary);
         if (column.DictionaryPageOffset.HasValue && (declared & dictionaryValues) == 0) throw ParquetPruneException.Invalid();
         bool requiresData = column.NumValues > 0 || column.DataPageOffset != 0;
@@ -123,8 +124,17 @@ internal static class ColumnDeclarations
             throw ParquetPruneException.Invalid();
         if (annotation is LogicalType.IntType integer)
         {
-            ValidateIntegerStatistics(stats, integer, typeOrder, maxValues);
+            ValidateIntegerStatistics(stats, integer, field.TypeLength, typeOrder, maxValues);
             return;
+        }
+
+        if (field.Type == PhysicalType.ByteArray && field.TypeLength is int bits)
+        {
+            int bytes = bits / 8;
+            if (stats.Min?.Length > bytes || stats.Max?.Length > bytes ||
+                (stats.IsMinValueExact == true && stats.MinValue?.Length > bytes) ||
+                (stats.IsMaxValueExact == true && stats.MaxValue?.Length > bytes))
+                throw ParquetPruneException.Invalid();
         }
 
         if (field.Type != PhysicalType.Int96)
@@ -250,7 +260,7 @@ internal static class ColumnDeclarations
         if (stats.DistinctCount - nans > ordinaryCapacity) throw ParquetPruneException.Invalid();
     }
 
-    private static void ValidateIntegerStatistics(Statistics stats, LogicalType.IntType integer, bool typeOrder, long slots)
+    private static void ValidateIntegerStatistics(Statistics stats, LogicalType.IntType integer, int? maxBits, bool typeOrder, long slots)
     {
         // Widen before arithmetic: a UINT64 interval can contain 2^64 different values.
         Int128 domainSize = Int128.One << integer.BitWidth;
@@ -260,6 +270,19 @@ internal static class ColumnDeclarations
         Int128? lower = Decode(stats.MinValue), upper = Decode(stats.MaxValue);
         Int128 low = typeOrder ? lower ?? first : first;
         Int128 high = typeOrder ? upper ?? last : last;
+        if (maxBits is int bits)
+        {
+            // A loose bound can extend beyond the values that fit in the file.
+            // Intersect the ranges without treating a clipped bound as an observation.
+            Int128 size = Int128.One << bits;
+            Int128 min = integer.IsSigned ? -(size / 2) : 0;
+            Int128 max = min + size - 1;
+            if ((stats.IsMinValueExact == true && (lower < min || lower > max)) ||
+                (stats.IsMaxValueExact == true && (upper < min || upper > max)))
+                throw ParquetPruneException.Invalid();
+            low = Int128.Max(low, min);
+            high = Int128.Min(high, max);
+        }
         if (low > high || oldMin < low || oldMin > high || oldMax < low || oldMax > high)
             throw ParquetPruneException.Invalid();
 

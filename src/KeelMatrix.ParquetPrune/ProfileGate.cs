@@ -196,10 +196,35 @@ internal static class ProfileGate
         if (!storageMatches) throw ParquetPruneException.Invalid();
         if (legacy == ConvertedType.Decimal && modern == null && field.Scale == null)
             throw Unsupported("legacy decimal requires an explicit scale");
-        Require(field.Type == PhysicalType.FixedLenByteArray ? field.TypeLength <= 65536 : field.TypeLength == null, "type length");
+        ValidateTypeLength(field, annotation);
         if (annotation == null && field.Type is PhysicalType.Int32 or PhysicalType.Int64)
             return new LogicalType.IntType(field.Type == PhysicalType.Int32 ? 32 : 64, true);
         return annotation;
+    }
+
+    private static void ValidateTypeLength(SchemaElement field, LogicalType? annotation)
+    {
+        if (field.TypeLength is not int length) return;
+        if (field.Type == PhysicalType.FixedLenByteArray)
+        {
+            // The schema tree check already requires a positive byte count.
+            Require(length <= 65536, "fixed binary length");
+            return;
+        }
+
+        // On other leaves the optional length bounds bits per value. It does
+        // not replace the logical type or change the physical statistics layout.
+        int maxBits = field.Type switch
+        {
+            PhysicalType.Boolean => 1,
+            PhysicalType.Int32 or PhysicalType.Int64 when annotation is LogicalType.IntType integer => integer.BitWidth,
+            PhysicalType.Int32 or PhysicalType.Float => 32,
+            PhysicalType.Int64 or PhysicalType.Double => 64,
+            PhysicalType.Int96 => 96,
+            PhysicalType.ByteArray => int.MaxValue,
+            _ => throw Unsupported("physical type")
+        };
+        if (length <= 0 || length > maxBits) throw ParquetPruneException.Invalid();
     }
 
     private static bool IsProfileAnnotation(LogicalType? annotation) =>

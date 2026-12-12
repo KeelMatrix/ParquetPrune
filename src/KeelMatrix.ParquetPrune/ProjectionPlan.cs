@@ -28,7 +28,7 @@ internal sealed record ProjectionPlan(List<(long Start, long Size)> Chunks, byte
                     var m = group.Columns[index].MetaData!;
                     long start = m.DictionaryPageOffset ?? m.DataPageOffset;
                     long delta = position - start;
-                    ranges.Add((start, m.TotalCompressedSize));
+                    if (m.TotalCompressedSize > 0) ranges.Add((start, m.TotalCompressedSize));
                     columns.Add(new ColumnChunk
                     {
                         FileOffset = 0,

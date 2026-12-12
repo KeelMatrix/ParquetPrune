@@ -96,12 +96,7 @@ internal static class WriterFooterTests
                 KeyValueMetadata = metadata.KeyValueMetadata,
                 ColumnOrders = omitOrder ? null : metadata.ColumnOrders
             });
-            var bytes = new byte[footerStart + footer.Length + 8];
-            file.AsSpan(0, footerStart).CopyTo(bytes);
-            footer.CopyTo(bytes, footerStart);
-            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(bytes.Length - 8), footer.Length);
-            "PAR1"u8.CopyTo(bytes.AsSpan(bytes.Length - 4));
-            return bytes;
+            return ReplaceFooter(file, footerStart, footer);
         }
     }
 
@@ -118,13 +113,13 @@ internal static class WriterFooterTests
         DistinctCount = distinct
     };
 
-    private static async Task ExpectMalformed(byte[] file)
+    internal static async Task ExpectMalformed(byte[] file, string first = "subject", string second = "control")
     {
-        foreach (var keep in new[] { "subject", "control" })
+        foreach (string[] keep in new string[][] { [first], [second], [second, first] })
         {
             using var input = new MemoryStream(file);
             using var output = new ObservedStream();
-            var error = await StreamTests.Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, [keep]));
+            var error = await StreamTests.Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, keep));
             StreamTests.Assert(error.Error == ParquetPruneError.InvalidFile && error.Message == "The Parquet file is malformed."
                 && error.InnerException == null && output.Writes == 0 && output.Length == 0);
         }
@@ -152,7 +147,17 @@ internal static class WriterFooterTests
         StreamTests.Assert(position == footerStart);
     }
 
-    private static FileMetaData Decode(byte[] file, out int start)
+    internal static byte[] ReplaceFooter(byte[] file, int footerStart, byte[] footer)
+    {
+        var bytes = new byte[footerStart + footer.Length + 8];
+        file.AsSpan(0, footerStart).CopyTo(bytes);
+        footer.CopyTo(bytes, footerStart);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(bytes.Length - 8), footer.Length);
+        "PAR1"u8.CopyTo(bytes.AsSpan(bytes.Length - 4));
+        return bytes;
+    }
+
+    internal static FileMetaData Decode(byte[] file, out int start)
     {
         int size = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(file.Length - 8));
         start = file.Length - 8 - size;

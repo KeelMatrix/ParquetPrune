@@ -2,7 +2,7 @@
 
 ![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)
 
-Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. Use it when a consumer needs a smaller physical file and the retained data must keep its original encoding, compression and row-group boundaries.
+Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. Use it when a consumer needs a smaller physical file and the retained data must keep its original encoding, compression and row-group boundaries. Projection preserves optional integer bit lengths and keeps empty row groups, including columns with no pages.
 
 > [!IMPORTANT]
 > This project is currently under active development and has not yet

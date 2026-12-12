@@ -16,7 +16,8 @@ internal static partial class FooterAdmissionTests
         bool OmitCompressedTotal = false, long? CompressedTotal = null, short? LastOrdinal = 1, int Children = 2, int? LeafChildren = null,
         ColumnOrder[]? Orders = null, bool Nested = false, int Stored = 64, long? SubjectRaw = null,
         long ControlRaw = ControlSize, CompressionCodec Codec = CompressionCodec.Uncompressed, int DictionaryBytes = 13, bool EmptyDataPage = false,
-        LogicalType? Modern = null, ConvertedType? Legacy = null, int? Scale = null, int? Precision = null)
+        LogicalType? Modern = null, ConvertedType? Legacy = null, int? Scale = null, int? Precision = null,
+        long? DataOffset = null, long? DictionaryOffset = null, long? Values = null, long? IndexOffset = null)
     {
         public byte[] File()
         {
@@ -50,16 +51,19 @@ internal static partial class FooterAdmissionTests
                     columns.Add(new ColumnChunk
                     {
                         FileOffset = 0,
+                        OffsetIndexOffset = target ? IndexOffset : null,
+                        OffsetIndexLength = target && IndexOffset.HasValue ? 1 : null,
                         MetaData = new ColumnMetaData
                         {
                             Type = subject ? Type : PhysicalType.Int32,
-                            NumValues = Rows,
+                            NumValues = target ? Values ?? Rows : Rows,
                             TotalCompressedSize = size,
                             TotalUncompressedSize = g == 0 ? size : (subject ? SubjectRaw ?? Stored : ControlRaw),
                             Encodings = target ? Encodings ?? [Encoding.Plain] : [Encoding.Plain],
                             PathInSchema = [subject ? "subject" : "control"],
-                            DictionaryPageOffset = target && Dictionary ? start : null,
-                            DataPageOffset = target && Dictionary ? (Rows == 0 && !EmptyDataPage ? 0 : start + DictionaryBytes) : start,
+                            DictionaryPageOffset = target && Dictionary ? DictionaryOffset ?? start : null,
+                            DataPageOffset = !target ? start : DataOffset ??
+                                (!Dictionary ? start : Rows == 0 && !EmptyDataPage ? 0 : start + DictionaryBytes),
                             Statistics = target ? Stats : null,
                             EncodingStats = target ? Pages : null,
                             Codec = subject ? Codec : CompressionCodec.Uncompressed
@@ -96,18 +100,18 @@ internal static partial class FooterAdmissionTests
     private static async Task Check(FooterCase test, ParquetPruneError? expected = null)
     {
         byte[] file = test.File();
-        foreach (string keep in new[] { "control", "subject" })
+        foreach (string[] keep in new string[][] { ["control"], ["subject"], ["control", "subject"] })
         {
             using var input = new MemoryStream(file);
             using var output = new ObservedStream();
-            bool subject = keep == "subject";
+            bool subject = keep.Contains("subject");
             bool discardOnly = test.Type == PhysicalType.Int96 || test.Modern is LogicalType.DecimalType
                 or LogicalType.DateType or LogicalType.TimeType or LogicalType.TimestampType
                 || test.Legacy is >= ConvertedType.Decimal and <= ConvertedType.TimestampMicros;
             var refusal = expected ?? (subject && discardOnly ? ParquetPruneError.UnsupportedProfile : null);
             if (refusal is not null)
             {
-                var error = await StreamTests.Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, [keep]));
+                var error = await StreamTests.Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, keep));
                 string message = refusal == ParquetPruneError.InvalidFile ? "The Parquet file is malformed."
                     : "The file uses an unsupported Parquet feature.";
                 StreamTests.Assert(error.Error == refusal && error.Message == message && error.InnerException == null
@@ -115,17 +119,25 @@ internal static partial class FooterAdmissionTests
                 continue;
             }
 
-            await ParquetPruner.PruneAsync(input, output, [keep]);
+            await ParquetPruner.PruneAsync(input, output, keep);
             StreamTests.Assert(output.Writes > 0 && output.Length > 0);
             var bytes = output.ToArray();
             int length = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(bytes.Length - 8));
             var metadata = MetadataDecoder.DecodeFileMetaData(bytes.AsSpan(bytes.Length - 8 - length, length));
+            var leaf = metadata.Schema[1];
+            StreamTests.Assert(leaf.TypeLength == (subject ? test.Width : null)
+                && leaf.LogicalType == (subject ? test.Modern : null) && leaf.ConvertedType == (subject ? test.Legacy : null));
             var group = metadata.RowGroups[1];
-            var column = group.Columns.Single().MetaData!;
+            StreamTests.Assert(group.Columns.Count == keep.Length);
+            var column = group.Columns[0].MetaData!;
+            if (subject && test.Stored == 0)
+                StreamTests.Assert(column.DataPageOffset == 0 && column.DictionaryPageOffset == null && column.TotalCompressedSize == 0);
             var stats = subject ? test.Stats : null;
             var pages = subject ? test.Pages : null;
-            StreamTests.Assert(group.Ordinal == test.LastOrdinal && group.TotalByteSize == (subject ? test.SubjectRaw ?? test.Stored : test.ControlRaw)
-                && group.TotalCompressedSize == (subject ? test.Stored : ControlSize) && column.Codec == (subject ? test.Codec : CompressionCodec.Uncompressed)
+            StreamTests.Assert(group.Ordinal == test.LastOrdinal
+                && group.TotalByteSize == (subject ? test.SubjectRaw ?? test.Stored : 0) + (keep.Contains("control") ? test.ControlRaw : 0)
+                && group.TotalCompressedSize == (subject ? test.Stored : 0) + (keep.Contains("control") ? ControlSize : 0)
+                && column.Codec == (subject ? test.Codec : CompressionCodec.Uncompressed)
                 && SameStatistics(column.Statistics, stats)
                 && (column.EncodingStats is null ? pages is null : pages != null && column.EncodingStats.SequenceEqual(pages)));
         }
@@ -243,9 +255,11 @@ internal static partial class FooterAdmissionTests
         });
         await Check(basis with { Dictionary = true, Pages = [new(PageType.DictionaryPage, Encoding.Plain, 2), new(PageType.DataPage, Encoding.Plain, 1)] }, invalid);
         await CheckAnnotationsAndDomains(basis);
+        await CheckLengths(basis);
         await CheckCardinality(basis);
         await CheckByteBudgets(basis);
         await CheckRequiredHeaders(basis);
+        await CheckPageFree(basis);
         await CheckScalarBounds(basis);
         await CheckEndpointDomains(basis);
         await CheckColumnOrderMembers();
@@ -271,6 +285,7 @@ internal static partial class FooterAdmissionTests
                 foreach (var variant in new[] { field, field with { Modern = null }, field with { Legacy = null } })
                 {
                     await Check(variant);
+                    await CheckIntegerLength(variant, bits, signed);
                     await Check(variant with { Type = bits == 64 ? PhysicalType.Int32 : PhysicalType.Int64 }, invalid);
                     if (bits <= 16)
                     {
@@ -304,6 +319,8 @@ internal static partial class FooterAdmissionTests
                     }
                 }
                 await Check(field with { Modern = new LogicalType.IntType(bits, !signed) }, invalid);
+                await Check(field with { Width = 3, Modern = new LogicalType.IntType(bits, !signed) }, invalid);
+                await Check(field with { Width = 3, Type = bits == 64 ? PhysicalType.Int32 : PhysicalType.Int64 }, invalid);
                 await Check(field with { Modern = new LogicalType.IntType(bits == 8 ? 16 : 8, signed) }, invalid);
                 await Check(field with { Legacy = ConvertedType.Date }, invalid);
                 await Check(field with { Modern = new LogicalType.StringType() }, invalid);
@@ -621,6 +638,43 @@ internal static partial class FooterAdmissionTests
         await Check(basis with { Stats = new() { NullCount = 2 }, SubjectRaw = 17 });
         await Check(basis with { Dictionary = true, Pages = [new(PageType.DataPage, Encoding.Plain, 1)] }, invalid);
         await Check(basis with { Pages = [new(PageType.DataPage, Encoding.Plain, 1)] });
+    }
+
+    private static async Task CheckPageFree(FooterCase basis)
+    {
+        const ParquetPruneError invalid = ParquetPruneError.InvalidFile;
+        var empty = basis with { Rows = 0, Stored = 0, DataOffset = 0, Width = 3, Codec = CompressionCodec.Snappy };
+        await Check(empty);
+        await Check(empty with { Encodings = [], Pages = [] });
+        await Check(empty with { Encodings = [Encoding.Rle] });
+        await Check(empty with { Encodings = [Encoding.RleDictionary] }, invalid);
+        await Check(empty with { Rows = 1 }, invalid);
+        await Check(empty with { Values = 1 }, invalid);
+        await Check(empty with { Stats = new() { NullCount = 1 } }, invalid);
+        await Check(empty with { RawTotal = ControlSize + 1 }, invalid);
+        await Check(empty with { CompressedTotal = ControlSize + 1 }, invalid);
+        foreach (var page in new[] { PageType.DataPage, PageType.DataPageV2, PageType.DictionaryPage })
+        {
+            await Check(empty with { Pages = [new(page, Encoding.Plain, 0)] });
+            foreach (int count in new[] { -1, 1, int.MaxValue })
+                await Check(empty with { Pages = [new(page, Encoding.Plain, count)] }, invalid);
+        }
+        foreach (int size in new[] { -1, 1, 17 })
+        {
+            await Check(empty with { SubjectRaw = size }, invalid);
+            await Check(empty with { Stored = size, SubjectRaw = 0 }, invalid);
+            await Check(empty with { Stored = size }, invalid);
+        }
+        await Check(empty with { Dictionary = true }, invalid);
+        await Check(empty with { Dictionary = true, DictionaryOffset = 0 }, invalid);
+        // Even a page-free column can declare an index overlapping another chunk.
+        foreach (long offset in new[] { -1L, 1, 3, 4, 4 + ControlSize, long.MaxValue })
+        {
+            await Check(empty with { DataOffset = offset }, invalid);
+            await Check(empty with { IndexOffset = offset }, invalid);
+            await Check(empty with { Stored = 17, DataOffset = offset }, invalid);
+            await Check(empty with { Stored = 13, Dictionary = true, DictionaryOffset = offset }, invalid);
+        }
     }
 
     private static async Task CheckColumnOrderMembers()

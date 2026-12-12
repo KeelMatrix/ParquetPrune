@@ -7,12 +7,20 @@ When present, the column-order list must contain one type-defined entry per leaf
 | Leaf | Retain or discard |
 | --- | --- |
 | BOOLEAN, FLOAT, DOUBLE | Required or optional |
-| INT32, INT64 | Signed or unsigned 8/16/32/64-bit integers with matching width, physical type, logical and legacy annotations |
+| INT32, INT64 | Signed or unsigned integers. INT32 carries 8, 16 or 32 bits and INT64 carries 64 bits. Modern and legacy annotations must agree when both appear. |
 | BYTE_ARRAY | Raw binary or UTF8 STRING |
 | FIXED_LEN_BYTE_ARRAY | Raw binary with width 1–65,536 |
 | DECIMAL, DATE, TIME, TIMESTAMP, INT96 and flat Arrow Duration | Discard only |
 
-The source can have zero row groups or an empty dictionary-only group. All columns, including discarded ones, must have internal chunks with the declared type, single-name path and row-group value count. Every declared chunk and optional index range must fit in the file body, be disjoint, and include its declared pages. A Bloom filter needs both an offset and a length. Unsupported codecs, external column files, repeated or nested fields, symbol-table pages, index pages, encryption and unknown structural metadata cause refusal. Supported page encodings are the known Parquet values 0–9 except GROUP_VAR_INT. The library copies pages without decoding or checking their payload or CRC.
+For FIXED_LEN_BYTE_ARRAY, `type_length` specifies the required byte count. For other leaves it optionally limits the bits per value. A supplied bit count must be positive and fit the integer type after resolving annotations, or the physical width for BOOLEAN (1), FLOAT (32), DOUBLE (64) and INT96 (96). BYTE_ARRAY permits a positive 32-bit signed length in bits. An unannotated INT32 with `type_length = 3` remains a signed INT32 with four-byte statistics. Its observed values must fit three signed bits (−4 through 3). An inexact bound can extend beyond this interval if the ranges still intersect. Projection preserves the original length declaration on each selected field.
+
+The source can have zero row groups. Projection keeps every group, including consecutive empty groups. Within a zero-row group, a column can have no pages, just a dictionary, or stored pages describing zero values.
+
+- A page-free column has zero values, zero stored and uncompressed bytes, a zero data offset, no dictionary offset and no positive page counts. It contributes no bytes to the output body.
+- A dictionary-only column has a zero data offset and a stored dictionary region. Projection copies that region and updates its offset.
+- A column with a data page needs a valid data offset and space for the declared pages, even when it has no values.
+
+All columns, including discarded ones, must have internal chunks with the declared type, single-name path and row-group value count. Every stored chunk and optional index range must fit in the file body and be disjoint. Index checks also apply to page-free columns. A Bloom filter needs both an offset and a length. Unsupported codecs, external column files, repeated or nested fields, symbol-table pages, index pages, encryption and unknown structural metadata cause refusal. Supported page encodings are the known Parquet values 0–9 except GROUP_VAR_INT. The library copies pages without decoding or checking their payload or CRC.
 
 File application metadata can be absent or contain one `ARROW:schema` value. Its schema-only IPC message must be little-endian V4/V5 with flat fields. Field names, order and nullability must agree everywhere and retained types must have equivalent scalar semantics. Schema, message and field custom metadata, features, logical dictionaries and child fields are outside the profile. Column key/value metadata is refused.
 

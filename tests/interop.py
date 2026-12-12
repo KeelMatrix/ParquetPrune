@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from itertools import product
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -57,6 +58,13 @@ def same_values(left, right):
 
 def check(source, output, names, hashes=None):
     measure = json.loads(run("project", source, output, *reversed(names), timeout=240))
+    comparisons, expected_cells = check_projection(source, output, names, hashes)
+    cells = int(run("compare", source, output, *names, timeout=240))
+    assert cells == expected_cells
+    return comparisons, cells, measure
+
+
+def check_projection(source, output, names, hashes=None):
     before, after = pq.ParquetFile(source), pq.ParquetFile(output)
     expected = [n for n in before.schema_arrow.names if n in names]
     assert after.schema_arrow.names == expected
@@ -64,6 +72,7 @@ def check(source, output, names, hashes=None):
     assert before.metadata.num_rows == after.metadata.num_rows
     assert after.metadata.created_by == "KeelMatrix.ParquetPrune 0.1.0" and not after.metadata.metadata
     comparisons = 0
+    position = 4
     with source.open("rb") as a, output.open("rb") as b:
         for g in range(after.num_row_groups):
             left = before.read_row_group(g, columns=expected)
@@ -73,11 +82,17 @@ def check(source, output, names, hashes=None):
                 original_index = before.schema_arrow.names.index(name)
                 original = before.metadata.row_group(g).column(original_index)
                 projected = after.metadata.row_group(g).column(i)
+                assert before.schema.column(original_index).equals(after.schema.column(i))
                 assert same_values(left[name], right[name])
                 assert original.total_uncompressed_size == projected.total_uncompressed_size
                 assert original.total_compressed_size == projected.total_compressed_size
                 assert original.compression == projected.compression
                 assert original.encodings == projected.encodings
+                start = original.dictionary_page_offset if original.has_dictionary_page else original.data_page_offset
+                delta = position - start
+                assert projected.dictionary_page_offset == (position if original.has_dictionary_page else None)
+                assert projected.data_page_offset == (original.data_page_offset + delta if original.data_page_offset else 0)
+                position += original.total_compressed_size
                 assert not projected.has_column_index and not projected.has_offset_index
                 if original.is_stats_set:
                     assert projected.is_stats_set
@@ -94,9 +109,113 @@ def check(source, output, names, hashes=None):
                 if hashes is not None:
                     assert actual == hashes[g, name]
                 comparisons += 1
-    cells = int(run("compare", source, output, *names, timeout=240))
-    assert cells == before.metadata.num_rows * len(names)
-    return comparisons, cells, measure
+    assert position + after.metadata.serialized_size + 8 == output.stat().st_size
+    return comparisons, before.metadata.num_rows * len(names)
+
+
+def write_groups(writer, table, groups, **options):
+    with pq.ParquetWriter(writer, table.schema, **options) as out:
+        start = 0
+        for count in groups:
+            out.write_table(table.slice(start, count))
+            start += count
+
+
+def layouts(directory):
+    cases, references = [], []
+
+    def add(table, groups, name, width=None, bits=None, signed=False, form="writer", **options):
+        writer = directory / f"{len(cases)}.writer"
+        if groups == [0] and not options:
+            pq.write_table(table, writer)
+        else:
+            write_groups(writer, table, groups, **options)
+        cases.append(dict(Writer=writer.name, Field=name, Width=width, Bits=bits, Signed=signed, Form=form))
+        references.append((table, groups, options.get("store_schema", True), bool(options.get("use_dictionary", True))))
+
+    def pair(first, second, nullable):
+        schema = pa.schema([pa.field(name, values.type, nullable=nullable) for name, values in (first, second)])
+        return pa.Table.from_arrays([first[1], second[1]], schema=schema)
+
+    for nullable, arrow in product([False, True], repeat=2):
+        for signed, bits in product([False, True], [8, 16, 32, 64]):
+            typ = getattr(pa, ("int" if signed else "uint") + str(bits))()
+            forms = ["legacy", "modern", "both"]
+            if signed and bits >= 32:
+                forms.append("writer")  # unannotated INT32 / INT64
+            for form, width in product(forms, [None, 1, 3, bits]):
+                values = [0, 1, 2, 3] if width != 1 else [0, -1 if signed else 1, 0, 0]
+                if nullable:
+                    values[2] = None
+                table = pair(("subject", pa.array(values, typ)), ("control", pa.array([7, 8, 9, 10])), nullable)
+                add(table, [4], "subject", width, bits, signed, form, store_schema=arrow)
+        for typ, width, value in [(pa.bool_(), 1, True), (pa.float32(), 32, 1.5), (pa.float64(), 64, 1.5),
+                                  (pa.string(), 16, "é"), (pa.binary(), 16, b"ab"), (pa.binary(2), 2, b"ab")]:
+            values = pa.array([value, None if nullable else value], typ)
+            add(pair(("subject", values), ("control", pa.array([1, 2])), nullable), [2], "subject", width, store_schema=arrow)
+    widths = len(cases)
+
+    def flags(rows, nullable):
+        values = [True, None if nullable else False, False, False, True, True][:rows]
+        ids = [0, None if nullable else 1, 3, 2, 1, 0][:rows]
+        return pair(("flag", pa.array(values, pa.bool_())), ("id", pa.array(ids, pa.int64())), nullable)
+
+    add(flags(0, True), [0], "id")  # unmodified PyArrow defaults
+    for nullable, arrow, dictionary, codec in product([False, True], [False, True], [False, True],
+                                                       ["NONE", "snappy", "gzip", "zstd"]):
+        for groups in ([0], [0, 0], [0, 3], [3, 0], [3, 0, 3], [0, 0, 3], [3, 0, 0], [3, 0, 0, 3],
+                       [0, 0, 3, 0, 0, 3, 0, 0]):
+            mixed = len(groups) == 8
+            options = dict(use_dictionary=dictionary)
+            if mixed:
+                # Parquet.Net 6.1.0 cannot decode the writer's V2 RLE Boolean pages.
+                options = dict(data_page_version="2.0", column_encoding={"flag": "PLAIN"},
+                               use_dictionary=["id"] if dictionary else False)
+            add(flags(sum(groups), nullable), groups, "id", 3 if mixed else None, store_schema=arrow, compression=codec, **options)
+
+    (directory / "layouts.json").write_text(json.dumps(cases), encoding="utf-8")
+    decoded = int(run("layouts", directory, timeout=240))
+    chunks = cells = 0
+    for index, (case, (table, groups, arrow, dictionary)) in enumerate(zip(cases, references, strict=True)):
+        source = directory / f"{index}.parquet"
+        with pq.ParquetFile(source) as before:
+            assert before.read().equals(table), case
+            assert (b"ARROW:schema" in (before.metadata.metadata or {})) == arrow
+            assert [before.metadata.row_group(g).num_rows for g in range(before.num_row_groups)] == groups
+            field = before.schema.column(table.schema.get_field_index(case["Field"]))
+            assert field.length == (case["Width"] or 0), case
+            if index >= widths:
+                for g, count in enumerate(groups):
+                    if count == 0:
+                        flag = before.metadata.row_group(g).column(0)
+                        assert flag.num_values == flag.total_compressed_size == flag.total_uncompressed_size == 0
+                        assert flag.data_page_offset == 0 and not flag.has_dictionary_page
+                        integer = before.metadata.row_group(g).column(1)
+                        assert integer.has_dictionary_page == dictionary and integer.data_page_offset == 0
+                        assert (integer.total_compressed_size > 0) == dictionary
+        for label in [*table.column_names, "all"]:
+            names = table.column_names if label == "all" else [label]
+            n, m = check_projection(source, directory / f"{index}-{label}.out", names)
+            chunks += n
+            cells += m
+    assert decoded == cells
+    print(f"{widths} length and {len(cases)-widths} empty-group files, {3*len(cases)} projections, "
+          f"{chunks} chunk hashes, {cells} cells compared", flush=True)
+
+    # Keep default V2 RLE Boolean coverage using PyArrow and chunk checks.
+    # Read the projected IDs again against a separately written integer-only file.
+    source, reference, output = (directory / name for name in ("v2.parquet", "ids.parquet", "selected.parquet"))
+    for groups in ([0, 3], [3, 0], [3, 0, 3], [3, 0, 0, 3]):
+        table = flags(sum(groups), True)
+        write_groups(source, table, groups, data_page_version="2.0")
+        write_groups(reference, table.select(["id"]), groups, compression="NONE", store_schema=False)
+        for names in (["flag"], ["id"], ["flag", "id"]):
+            run("project", source, output, *names)
+            check_projection(source, output, names)
+            assert pq.read_table(output).equals(table.select(names))
+            if names == ["id"]:
+                assert int(run("compare", reference, output, "id")) == sum(groups)
+    print("12 V2 RLE projections and four independent integer references passed", flush=True)
 
 
 def filters(directory):
@@ -376,11 +495,11 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run this test suite with Python assertions enabled.")
     parser = argparse.ArgumentParser()
-    parser.add_argument("suite", choices=["standard", "filters", "limits", "large", "all"])
+    parser.add_argument("suite", choices=["standard", "layouts", "filters", "limits", "large", "all"])
     options = parser.parse_args()
     if pa.__version__ != "26.0.1":
         raise RuntimeError("Install pyarrow==26.0.1 for interoperability verification.")
     with tempfile.TemporaryDirectory() as work:
-        for suite in [standard, filters, limits, large]:
+        for suite in [standard, layouts, filters, limits, large]:
             if options.suite in ("all", suite.__name__):
                 suite(Path(work))

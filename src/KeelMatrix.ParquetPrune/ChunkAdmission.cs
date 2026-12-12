@@ -17,20 +17,10 @@ internal static class ChunkAdmission
             foreach (var c in rg.Columns)
             {
                 var m = c.MetaData ?? throw new InvalidDataException("Missing metadata");
-                bool emptyDictionaryOnly = rg.NumRows == 0 && m.NumValues == 0 && m.DataPageOffset == 0 && m.DictionaryPageOffset is >= 4;
-                if (m.TotalCompressedSize <= 0 || m.TotalUncompressedSize < 0 || (!emptyDictionaryOnly && m.DataPageOffset < 4))
-                    throw new InvalidDataException("Invalid chunk size/offset");
                 var start = m.DictionaryPageOffset ?? m.DataPageOffset;
-                if (m.DictionaryPageOffset is { } d && (d < 4 || (!emptyDictionaryOnly && d >= m.DataPageOffset)))
-                    throw new InvalidDataException("Invalid dictionary offset");
-                if (start > bodyEnd || m.TotalCompressedSize > bodyEnd - start)
-                    throw new InvalidDataException("Chunk outside body");
-                var end = checked(start + m.TotalCompressedSize);
-                if (!emptyDictionaryOnly && m.DataPageOffset >= end) throw new InvalidDataException("Data offset outside chunk");
-                if (m.Codec == CompressionCodec.Uncompressed && m.TotalUncompressedSize != m.TotalCompressedSize)
-                    throw ParquetPruneException.Invalid();
+                long end = ValidatePages(m, start, bodyEnd);
                 ColumnDeclarations.ValidateEncodings(m, end);
-                ranges.Add((start, end));
+                if (end > start) ranges.Add((start, end));
                 AddIndex(c.OffsetIndexOffset, c.OffsetIndexLength);
                 AddIndex(c.ColumnIndexOffset, c.ColumnIndexLength);
                 if (m.BloomFilterOffset != null && m.BloomFilterLength == null) throw new NotSupportedException();
@@ -51,5 +41,29 @@ internal static class ChunkAdmission
                 throw new InvalidDataException("Index range outside body");
             ranges.Add((start.Value, checked(start.Value + length.Value)));
         }
+    }
+
+    private static long ValidatePages(ColumnMetaData column, long start, long bodyEnd)
+    {
+        // The value count already matches the group. No pages means no body
+        // range, but encoding declarations and any separate indexes still apply.
+        if (column.TotalCompressedSize == 0)
+        {
+            if (column.NumValues != 0 || column.TotalUncompressedSize != 0 ||
+                column.DataPageOffset != 0 || column.DictionaryPageOffset.HasValue)
+                throw ParquetPruneException.Invalid();
+            return 0;
+        }
+
+        if (start < 4 || start > bodyEnd || column.TotalCompressedSize < 0 || column.TotalCompressedSize > bodyEnd - start ||
+            column.TotalUncompressedSize <= 0 ||
+            (column.Codec == CompressionCodec.Uncompressed && column.TotalUncompressedSize != column.TotalCompressedSize))
+            throw ParquetPruneException.Invalid();
+
+        long end = checked(start + column.TotalCompressedSize);
+        bool dictionaryOnly = column.NumValues == 0 && column.DataPageOffset == 0 && column.DictionaryPageOffset.HasValue;
+        if (!dictionaryOnly && (column.DataPageOffset >= end || column.DictionaryPageOffset >= column.DataPageOffset))
+            throw ParquetPruneException.Invalid();
+        return end;
     }
 }

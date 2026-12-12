@@ -64,40 +64,69 @@ else if (args[0] == "refuse")
     throw new InvalidOperationException("Expected pre-write refusal.");
 }
 else if (args[0] == "compare")
-{
-    await using var input = File.OpenRead(args[1]);
-    await using var output = File.OpenRead(args[2]);
-    await using var a = await ParquetReader.CreateAsync(input);
-    await using var b = await ParquetReader.CreateAsync(output);
-    var selected = args[3..].ToHashSet(StringComparer.Ordinal);
-    var expected = a.Schema.DataFields.Where(f => selected.Contains(f.Name)).ToArray();
-    if (!expected.Select(f => f.Name).SequenceEqual(b.Schema.DataFields.Select(f => f.Name)) ||
-        a.RowGroupCount != b.RowGroupCount || a.Metadata!.NumRows != b.Metadata!.NumRows) throw new InvalidDataException("Schema or row count.");
-    long cells = 0;
-    for (var g = 0; g < a.RowGroupCount; g++)
-    {
-        using var sourceGroup = a.OpenRowGroupReader(g);
-        using var projectedGroup = b.OpenRowGroupReader(g);
-        if (sourceGroup.RowCount != projectedGroup.RowCount) throw new InvalidDataException("Group size.");
-        for (var i = 0; i < expected.Length; i++)
-        {
-            var field = expected[i];
-            var actual = b.Schema.DataFields[i];
-            if (field.ClrType != actual.ClrType || field.IsNullable != actual.IsNullable) throw new InvalidDataException("Field type.");
-            using var x = await sourceGroup.ReadRawColumnDataBaseAsync(field);
-            using var y = await projectedGroup.ReadRawColumnDataBaseAsync(actual);
-            if (x.GetType() != y.GetType()) throw new InvalidDataException("Raw type.");
-            typeof(ColumnComparison).GetMethod(nameof(ColumnComparison.Equal))!.MakeGenericMethod(x.GetType().GenericTypeArguments[0])
-                .Invoke(null, [x, y, field.IsNullable, checked((int)sourceGroup.RowCount)]);
-            cells += sourceGroup.RowCount;
-        }
-    }
-    Console.WriteLine(cells);
-}
+    Console.WriteLine(await ColumnComparison.Compare(args[1], args[2], args[3..]));
+else if (args[0] == "layouts")
+    await LayoutTests.Run(args[1]);
 else throw new ArgumentException("Unknown test mode.");
 
 internal static class ColumnComparison
 {
+    internal static async Task<long> Compare(string source, string projection, string[] names)
+    {
+        await using var input = File.OpenRead(source);
+        await using var output = File.OpenRead(projection);
+        await using var a = await ParquetReader.CreateAsync(input);
+        await using var b = await ParquetReader.CreateAsync(output);
+        var selected = names.ToHashSet(StringComparer.Ordinal);
+        var expected = a.Schema.DataFields.Where(f => selected.Contains(f.Name)).ToArray();
+        if (expected.Length != names.Length || !expected.Select(f => f.Name).SequenceEqual(b.Schema.DataFields.Select(f => f.Name)) ||
+            a.RowGroupCount != b.RowGroupCount || a.Metadata!.NumRows != b.Metadata!.NumRows) throw new InvalidDataException("Schema or row count.");
+        var indices = new int[expected.Length];
+        for (int i = 0; i < expected.Length; i++)
+        {
+            var field = expected[i];
+            var actual = b.Schema.DataFields[i];
+            if (field.ClrType != actual.ClrType || field.IsNullable != actual.IsNullable) throw new InvalidDataException("Field type.");
+            int index = a.Metadata.Schema.FindIndex(1, f => f.Name == field.Name);
+            indices[i] = index - 1;
+            var original = a.Metadata.Schema[index];
+            var projected = b.Metadata.Schema[i + 1];
+            if (original.TypeLength != projected.TypeLength || original.Type != projected.Type ||
+                original.ConvertedType != projected.ConvertedType || original.FieldId != projected.FieldId)
+                throw new InvalidDataException("Parquet field declaration.");
+        }
+        long cells = 0;
+        for (var g = 0; g < a.RowGroupCount; g++)
+        {
+            using var sourceGroup = a.OpenRowGroupReader(g);
+            using var projectedGroup = b.OpenRowGroupReader(g);
+            if (sourceGroup.RowCount != projectedGroup.RowCount) throw new InvalidDataException("Group size.");
+            for (var i = 0; i < expected.Length; i++)
+            {
+                var field = expected[i];
+                var actual = b.Schema.DataFields[i];
+                var chunk = a.Metadata.RowGroups[g].Columns[indices[i]].MetaData!;
+                if (sourceGroup.RowCount == 0 && chunk.TotalCompressedSize == 0)
+                {
+                    // Parquet.Net 6.1.0 requires a page offset to open a raw column.
+                    // There are no values here. Verify both no-page declarations instead.
+                    foreach (var empty in new[] { chunk, b.Metadata.RowGroups[g].Columns[i].MetaData! })
+                        if (empty.NumValues != 0 || empty.TotalCompressedSize != 0 || empty.TotalUncompressedSize != 0 ||
+                            empty.DictionaryPageOffset.HasValue || empty.DataPageOffset != 0)
+                            throw new InvalidDataException("Expected a page-free column.");
+                    continue;
+                }
+                using var x = await sourceGroup.ReadRawColumnDataBaseAsync(field);
+                using var y = await projectedGroup.ReadRawColumnDataBaseAsync(actual);
+                if (x.GetType() != y.GetType()) throw new InvalidDataException("Raw type.");
+                typeof(ColumnComparison).GetMethod(nameof(ColumnComparison.Equal))!.MakeGenericMethod(x.GetType().GenericTypeArguments[0])
+                    .Invoke(null, [x, y, field.IsNullable, checked((int)sourceGroup.RowCount)]);
+                cells += sourceGroup.RowCount;
+            }
+        }
+        return cells;
+    }
+
     public static void Equal<T>(RawColumnData<T> a, RawColumnData<T> b, bool nullable, int rows) where T : struct
     {
         int count = rows;

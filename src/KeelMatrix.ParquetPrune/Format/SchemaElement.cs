@@ -16,7 +16,7 @@ internal sealed class SchemaElement
     /// <summary>Physical (primitive) type. Null for group nodes.</summary>
     public PhysicalType? Type { get; init; }
 
-    /// <summary>Fixed length for FIXED_LEN_BYTE_ARRAY type.</summary>
+    /// <summary>Byte count for fixed binary, or an optional maximum bit length for other leaves.</summary>
     public int? TypeLength { get; init; }
 
     /// <summary>Repetition of this field (required, optional, repeated). Null for the root.</summary>
