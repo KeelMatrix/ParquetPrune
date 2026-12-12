@@ -2,7 +2,7 @@
 
 ![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)
 
-Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. Use it when a consumer needs a smaller physical file and the retained data must keep its original encoding, compression and row-group boundaries. Projection preserves optional integer bit lengths and keeps empty row groups, including columns with no pages.
+Create a standalone Parquet file containing selected columns by copying their compressed chunks in a managed .NET stream operation. Use it when a consumer needs a smaller physical file and the retained data must keep its original encoding, compression and row-group boundaries. Projection preserves optional bit lengths and keeps empty row groups, including columns with no pages.
 
 > [!IMPORTANT]
 > This project is currently under active development and has not yet
@@ -20,7 +20,7 @@ ParquetPrune 0.1.0 supports Windows Server 2025 x64, Debian 13 x64 and macOS 15 
 dotnet add package KeelMatrix.ParquetPrune --version 0.1.0
 ```
 
-Give the library a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks each statistics bound against its column type, including in discarded columns. It also checks comparable ranges and the space required for page headers. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
+Give the library a standalone unencrypted flat file and the exact names of the scalar columns to keep. Supported codecs are UNCOMPRESSED, SNAPPY, GZIP and ZSTD. Nested schemas, retained temporal or decimal values, and application metadata other than a verified redundant Arrow schema are refused. Before writing, the library checks every column, including discarded ones. It checks statistics against the column type, declared width, usable bounds and distinct count, and verifies space for page headers. Review the type and metadata rules and fixed limits before accepting input. [Supported file profile](docs/file-profile.md)
 
 ## Quick Start
 
@@ -45,7 +45,7 @@ Reading the result with PyArrow yields the rows below.
 
 Supply separate backing storage, a readable seekable source containing a complete file at offset zero, and an empty writable seekable destination positioned at zero. Keep the source stable and grant the operation exclusive access to both positions. It reads the magic bytes, footer and selected compressed chunks, leaves both streams open, and finishes at the end of the destination.
 
-Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) · [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
+Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. For example, a three-bit date column with an exact maximum of 100 produces `InvalidFile` even when you keep only another column. Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) · [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
 
 ## Privacy and security
 

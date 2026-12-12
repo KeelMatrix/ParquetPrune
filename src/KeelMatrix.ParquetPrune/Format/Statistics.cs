@@ -22,16 +22,16 @@ internal sealed class Statistics
     /// <summary>Count of distinct values in the column.</summary>
     public long? DistinctCount { get; init; }
 
-    /// <summary>Maximum value (using correct logical type ordering).</summary>
+    /// <summary>Upper bound in the declared column order, if present.</summary>
     public byte[]? MaxValue { get; init; }
 
-    /// <summary>Minimum value (using correct logical type ordering).</summary>
+    /// <summary>Lower bound in the declared column order, if present.</summary>
     public byte[]? MinValue { get; init; }
 
-    /// <summary>Whether max and min values are exact (not truncated).</summary>
+    /// <summary>Whether the modern upper bound is an observed maximum.</summary>
     public bool? IsMaxValueExact { get; init; }
 
-    /// <summary>Whether min value is exact (not truncated).</summary>
+    /// <summary>Whether the modern lower bound is an observed minimum.</summary>
     public bool? IsMinValueExact { get; init; }
 
     /// <summary>

@@ -23,7 +23,7 @@ internal static class ProfileGate
         Require(fields.All(f => f.Type is not null && f.NumChildren is null or 0
             && f.RepetitionType is FieldRepetitionType.Optional or FieldRepetitionType.Required
             && System.Text.Encoding.UTF8.GetByteCount(f.Name) is > 0 and <= 4096), "flat input field/name required");
-        var annotations = fields.Select(ResolveAnnotation).ToArray();
+        var declarations = fields.Select(f => new ColumnDeclarations(f, ResolveAnnotation(f))).ToArray();
         if ((long)meta.RowGroups.Count * fields.Length > 16384) throw ParquetPruneException.Limit();
         if (meta.ColumnOrders?.Count is int count && count != fields.Length) throw ParquetPruneException.Invalid();
         Require(meta.ColumnOrders is null || meta.ColumnOrders.All(o => o == ColumnOrder.TypeDefined), "unsupported column order");
@@ -43,8 +43,7 @@ internal static class ProfileGate
                 Require(column.Codec is EngineeredWood.Compression.CompressionCodec.Uncompressed or EngineeredWood.Compression.CompressionCodec.Snappy or EngineeredWood.Compression.CompressionCodec.Gzip or EngineeredWood.Compression.CompressionCodec.Zstd, "compression profile");
                 Require(column.SymbolTablePageOffset is null && column.SymbolTablePageLength is null && column.IndexPageOffset is null,
                     "unsupported page feature");
-                if (column.Statistics is { } stats)
-                    ColumnDeclarations.ValidateStatistics(stats, fields[i], annotations[i], column.NumValues, meta.ColumnOrders != null, token);
+                declarations[i].ValidateStatistics(column.Statistics, column.NumValues, meta.ColumnOrders != null, token);
             }
         }
 
@@ -53,7 +52,7 @@ internal static class ProfileGate
         for (int i = 0; i < fields.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var signature = ParquetSignature(fields[i], annotations[i]);
+            var signature = ParquetSignature(fields[i], declarations[i].Annotation);
             if (keep.Contains(fields[i].Name))
                 signatures[i] = signature ?? throw Unsupported("retained field type");
         }

@@ -218,6 +218,101 @@ def layouts(directory):
     print("12 V2 RLE projections and four independent integer references passed", flush=True)
 
 
+def widths(directory):
+    cases, references = [], []
+
+    def add(table, groups, width, *, discard=False, invalid=False, bounds=None, other=None, **options):
+        writer = directory / f"{len(cases)}.writer"
+        write_groups(writer, table, groups, store_decimal_as_integer=True, **options)
+        cases.append(dict(Writer=writer.name, Field="x", Form="writer", Width=width, OtherField=other,
+                          DiscardOnly=discard, Invalid=invalid, Bounds=bounds))
+        if pa.types.is_duration(table["x"].type) and not options.get("store_schema", True):
+            table = table.set_column(0, "x", table["x"].cast(pa.int64()))
+        references.append((table, groups))
+
+    types = [pa.date32(), pa.time32("ms"), pa.time64("us"), pa.timestamp("us"),
+             pa.decimal128(9, 0), pa.decimal128(18, 0)]
+    for typ, arrow in product(types + [pa.int64(), pa.duration("us")], [False, True]):
+        table = pa.table({"x": pa.array([0, 100], typ), "id": [1, 2]})
+        discard = typ in types or (pa.types.is_duration(typ) and arrow)
+        for width in (None, 8, 3):
+            add(table, [0, 2], width, discard=discard, invalid=width == 3, store_schema=arrow)
+            if typ == pa.date32() and not arrow:
+                add(table, [2], width, discard=True, invalid=width == 3, store_schema=False)
+
+    def encoded(value):
+        return base64.b64encode(value).decode("ascii")
+
+    for typ in types + [pa.binary(), pa.string()]:
+        numeric = typ in types
+        values = [0, 3] if numeric else [b"b", b"c"]
+        table = pa.table({"x": pa.array(values, typ), "flag": [True, False], "id": [1, 2]})
+        if numeric:
+            outside = (90).to_bytes(4 if typ in (types[0], types[1], types[4]) else 8, "little")
+        else:
+            outside = bytes([255, 254]) if typ == pa.binary() else bytes([194, 128])
+        for invalid in (False, True):
+            bounds = dict(MinValue=encoded(outside), IsMinValueExact=False) if invalid else None
+            add(table, [0, 1, 0, 1, 0], 3 if numeric else 8, discard=numeric, invalid=invalid, bounds=bounds)
+        if not numeric:
+            for lower, upper, distinct, invalid in [(b"ab", b"az", None, True), (b"ab", b"c", 2, False),
+                                                    (b"ab", b"b", 2, True), (b"ab", b"b", 1, False)]:
+                table = pa.table({"x": pa.array([b"b", b"b" if upper == b"b" else b"c"], typ), "id": [1, 2]})
+                bounds = dict(MinValue=encoded(lower), MaxValue=encoded(upper), DistinctCount=distinct,
+                              IsMinValueExact=False, IsMaxValueExact=False, NullCount=0)
+                add(table, [2], 8, invalid=invalid, bounds=bounds, store_schema=False, use_dictionary=False)
+
+    for nullable, arrow, version, codec in product([False, True], [False, True], ["1.0", "2.0"],
+                                                   ["NONE", "snappy", "gzip", "zstd"]):
+        fields = [pa.field(name, typ, nullable=nullable, metadata=None if arrow else {b"PARQUET:field_id": str(i).encode()})
+                  for i, (name, typ) in enumerate([("x", pa.int64()), ("flag", pa.bool_()), ("u", pa.uint16())], 1)]
+        values = [[-4, 3, 2, 1, 0, -1], [True, False, True, False, True, False], [7, 0, 1, 2, 3, 4]]
+        if nullable:
+            for column in values:
+                column[3] = None
+        table = pa.Table.from_arrays(values, schema=pa.schema(fields))
+        add(table, [0, 0, 2, 0, 0, 4, 0, 0], 3, other="u", store_schema=arrow, compression=codec,
+            use_dictionary=["x" if arrow else "u"], column_encoding={"flag": "PLAIN"},
+            write_page_index=nullable, data_page_version=version)
+
+    (directory / "layouts.json").write_text(json.dumps(cases), encoding="utf-8")
+    decoded = int(run("layouts", directory, timeout=240))
+    projections = malformed = unsupported = chunks = cells = filters_checked = 0
+    for index, (case, (table, groups)) in enumerate(zip(cases, references, strict=True)):
+        source = directory / f"{index}.parquet"
+        with pq.ParquetFile(source) as before:
+            assert [before.metadata.row_group(g).num_rows for g in range(before.num_row_groups)] == groups
+            assert before.schema.column(0).length == (case["Width"] or 0)
+            if case["OtherField"]:
+                assert before.schema.column(2).length == 3
+            if not case["Invalid"]:
+                assert before.read().equals(table), case
+        for mask in range(1, 1 << len(table.column_names)):
+            names = [name for i, name in enumerate(table.column_names) if mask & (1 << i)]
+            if case["Invalid"]:
+                malformed += 1
+                continue
+            if case["DiscardOnly"] and "x" in names:
+                unsupported += 1
+                continue
+            label = "all" if names == table.column_names else "-".join(names)
+            output = directory / f"{index}-{label}.out"
+            n, m = check_projection(source, output, names)
+            chunks += n
+            cells += m
+            projections += 1
+            for name in names:
+                if name == "flag":
+                    continue
+                target = table[name][0].as_py()
+                rows = [row for row in table.select(names).to_pylist() if row[name] == target]
+                assert pq.read_table(output, filters=[(name, "=", target)]).to_pylist() == rows
+                filters_checked += 1
+    assert cells == decoded
+    print(f"{len(cases)} width files, {projections} projections, {malformed} malformed and {unsupported} unsupported "
+          f"refusals, {chunks} chunk hashes, {cells} cells, {filters_checked} filters", flush=True)
+
+
 def filters(directory):
     source = directory / "writer.parquet"
     output = directory / "selected.parquet"
@@ -495,11 +590,11 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run this test suite with Python assertions enabled.")
     parser = argparse.ArgumentParser()
-    parser.add_argument("suite", choices=["standard", "layouts", "filters", "limits", "large", "all"])
+    parser.add_argument("suite", choices=["standard", "layouts", "widths", "filters", "limits", "large", "all"])
     options = parser.parse_args()
     if pa.__version__ != "26.0.1":
         raise RuntimeError("Install pyarrow==26.0.1 for interoperability verification.")
     with tempfile.TemporaryDirectory() as work:
-        for suite in [standard, layouts, filters, limits, large]:
+        for suite in [standard, layouts, widths, filters, limits, large]:
             if options.suite in ("all", suite.__name__):
                 suite(Path(work))

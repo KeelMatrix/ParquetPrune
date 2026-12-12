@@ -116,13 +116,7 @@ internal static class WriterFooterTests
     internal static async Task ExpectMalformed(byte[] file, string first = "subject", string second = "control")
     {
         foreach (string[] keep in new string[][] { [first], [second], [second, first] })
-        {
-            using var input = new MemoryStream(file);
-            using var output = new ObservedStream();
-            var error = await StreamTests.Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, keep));
-            StreamTests.Assert(error.Error == ParquetPruneError.InvalidFile && error.Message == "The Parquet file is malformed."
-                && error.InnerException == null && output.Writes == 0 && output.Length == 0);
-        }
+            await StreamTests.CheckRefusal(file, keep, ParquetPruneError.InvalidFile);
     }
 
     internal static void CheckProjection(string source, string output, string keep)

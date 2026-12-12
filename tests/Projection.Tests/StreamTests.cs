@@ -15,6 +15,9 @@ internal sealed class ObservedStream : Stream
     public override long Seek(long offset, SeekOrigin origin) => contents.Seek(offset, origin);
     public override void SetLength(long value) => contents.SetLength(value);
     public override int Read(byte[] buffer, int offset, int count) => contents.Read(buffer, offset, count);
+    public override void WriteByte(byte value) => Write([value]);
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
+        WriteAsync(buffer.AsMemory(offset, count), token).AsTask();
     public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
     public override void Write(ReadOnlySpan<byte> data)
     {
@@ -51,6 +54,42 @@ internal sealed class DestinationStream(bool seek, bool write) : MemoryStream
 
 internal static class StreamTests
 {
+    private sealed class MetadataSource(byte[] bytes) : MemoryStream(bytes, false)
+    {
+        private readonly int footer = bytes.Length - 8 - System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(bytes.Length - 8));
+
+        public override int Read(Span<byte> buffer)
+        {
+            CheckRead(buffer.Length);
+            return base.Read(buffer);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            CheckRead(count);
+            return base.Read(buffer, offset, count);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            CheckRead(buffer.Length);
+            return base.ReadAsync(buffer, token);
+        }
+
+        private void CheckRead(int count) => Assert(Position >= footer || Position + count <= 4);
+    }
+
+    internal static async Task CheckRefusal(byte[] file, string[] keep, ParquetPruneError expected)
+    {
+        using var input = new MetadataSource(file);
+        using var output = new ObservedStream();
+        var error = await Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, keep));
+        string message = expected == ParquetPruneError.InvalidFile ? "The Parquet file is malformed."
+            : "The file uses an unsupported Parquet feature.";
+        Assert(error.Error == expected && error.Message == message && error.InnerException == null
+            && input.CanRead && output.CanWrite && output.Writes == 0 && output.Position == 0 && output.Length == 0);
+    }
+
     internal static async Task Run()
     {
         const string fixtures = "tests/Fixtures";

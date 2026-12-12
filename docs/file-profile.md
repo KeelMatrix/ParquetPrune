@@ -12,7 +12,18 @@ When present, the column-order list must contain one type-defined entry per leaf
 | FIXED_LEN_BYTE_ARRAY | Raw binary with width 1–65,536 |
 | DECIMAL, DATE, TIME, TIMESTAMP, INT96 and flat Arrow Duration | Discard only |
 
-For FIXED_LEN_BYTE_ARRAY, `type_length` specifies the required byte count. For other leaves it optionally limits the bits per value. A supplied bit count must be positive and fit the integer type after resolving annotations, or the physical width for BOOLEAN (1), FLOAT (32), DOUBLE (64) and INT96 (96). BYTE_ARRAY permits a positive 32-bit signed length in bits. An unannotated INT32 with `type_length = 3` remains a signed INT32 with four-byte statistics. Its observed values must fit three signed bits (−4 through 3). An inexact bound can extend beyond this interval if the ranges still intersect. Projection preserves the original length declaration on each selected field.
+## Column widths
+
+For FIXED_LEN_BYTE_ARRAY, `type_length` gives the required byte count. For other leaves it optionally limits the bits per value. A bit count must be positive and fit the resolved integer or physical type. The limits are 1 for BOOLEAN, 32 for FLOAT, 64 for DOUBLE and 96 for INT96. For BYTE_ARRAY the limit can be any value from 1 to 2,147,483,647 bits. Projection keeps each selected field's length and original statistics encoding.
+
+The library checks every column in each row group before selecting columns. A contradiction produces `InvalidFile` with an empty destination, even when the caller drops that column. For example, an INT32 with a three-bit limit still has four-byte statistics. A signed INT32 or DATE can hold −4 through 3 in those bits, an unsigned integer can hold 0 through 7, and a TIME can hold 0 through 3. An exact maximum of 100 contradicts all three declarations.
+
+- Integer values must fit the signed or unsigned width, the logical range and all usable bounds. The same signed width check applies to integer-backed DECIMAL coefficients, dates and time ticks, including Arrow Duration on INT64.
+- For variable binary and STRING, only whole bytes fit. An eight-bit limit admits the empty value plus 256 single bytes for raw binary or 128 single-byte UTF-8 characters for text. With fewer than eight bits only the empty value fits. Fixed binary requires exactly the given number of bytes.
+- For binary DECIMAL, each distinct numeric coefficient must fit both the available signed bytes and the precision. A coefficient needs at least one byte, so a sub-byte limit permits only nulls or an empty group.
+- For FLOAT, DOUBLE and INT96, a limit of `b` bits permits at most `2^b` distinct codes. The library does not infer a shorter floating-point format or a time interpretation for INT96.
+
+## Row groups and metadata
 
 The source can have zero row groups. Projection keeps every group, including consecutive empty groups. Within a zero-row group, a column can have no pages, just a dictionary, or stored pages describing zero values.
 
@@ -24,16 +35,24 @@ All columns, including discarded ones, must have internal chunks with the declar
 
 File application metadata can be absent or contain one `ARROW:schema` value. Its schema-only IPC message must be little-endian V4/V5 with flat fields. Field names, order and nullability must agree everywhere and retained types must have equivalent scalar semantics. Schema, message and field custom metadata, features, logical dictionaries and child fields are outside the profile. Column key/value metadata is refused.
 
+## Statistics and bounds
+
 Before writing, the library checks declarations for every retained and discarded column. Modern and legacy annotations must agree with each other and the physical type. Conflicting declarations produce `InvalidFile`. Each supplied legacy or modern bound must have a valid representation for its column type, even if it is the only bound, is inexact, or has no declared column order.
 
-- Integer bounds must fit the declared width and signedness. Binary bounds can contain arbitrary bytes. Fixed-length bounds must match the declared byte width.
+- Integer bounds must use the physical statistics size and fit the resolved logical type and signedness. Binary bounds can contain arbitrary bytes. Fixed-length bounds must match the declared byte width.
 - STRING bounds, including shortened bounds, must contain complete UTF-8. Empty text is valid. Comparisons use the original bytes without Unicode normalization.
 - A DECIMAL coefficient must have at most the declared number of decimal digits before applying the scale. Binary coefficients use signed big-endian bytes and need at least one byte, including for zero. Leading sign extension preserves the value.
-- TIME values run from midnight inclusive to the next midnight exclusive in the declared unit. DATE, TIMESTAMP and unannotated duration ticks admit their full physical integer range. INT96 endpoints require twelve bytes and supply no chronological ordering evidence.
+- TIME values run from midnight inclusive to the next midnight exclusive in the declared unit. DATE, TIMESTAMP and duration ticks admit their full signed physical range unless a bit limit narrows it. INT96 endpoints require twelve bytes and supply no chronological ordering evidence.
 
-Usable legacy extrema represent observed values in signed order. With a declared column order, modern lower and upper bounds constrain those observations, even when the bounds are inexact. An explicitly exact modern endpoint also represents an observed value. Observed values must fit the applicable ranges, the available non-null slots and any declared distinct count. Without a column order, the reader cannot infer a range from the modern endpoints.
+Comparable legacy extrema are observed values and use signed physical order. Modern bounds use the declared type order, including unsigned byte order for binary and STRING. DECIMAL comparisons use the numeric coefficient. With a column order, each modern bound constrains its own side of the range. Only an explicit true exactness flag requires that endpoint to occur. Without a column order, modern endpoints supply no range or additional observations. An explicitly exact endpoint must still have a matching value field. For integer and byte storage, that endpoint must fit the width even without a declared order.
+
+A loose modern bound can extend outside the storage limit when enough legal values remain. For example, with one byte available and type order declared, the inclusive text range `ab` through `b` permits only `b`. A distinct count of two contradicts that range. The range `ab` through `az` permits no one-byte value.
+
+Different observed values need separate non-null rows. A declared distinct count must accommodate those observations and fit the available rows and possible values, even if no bounds are present. A known positive non-null count requires at least one value. When the null count is absent, an optional column with no bounds and zero distinct values can be entirely null. Empty and known all-null groups cannot supply bounds or positive distinct counts.
 
 For FLOAT and DOUBLE, known NaNs occupy non-null slots. With a NaN count of zero, equal bounds at an ordinary nonzero value permit one distinct value. A zero interval can contain both signed zeros, and an omitted NaN count leaves room for NaNs. With an explicit NaN count, a NaN endpoint is malformed. With no NaN count, a NaN endpoint supplies no ordering evidence. Binary and string bounds can enclose a value without either endpoint occurring.
+
+## Chunk sizes and output
 
 Each group's byte totals must match its chunks, and a supplied ordinal must match the group's zero-based index. An UNCOMPRESSED chunk must declare equal stored and uncompressed sizes. Page encodings must agree with the physical type, page role and chunk encodings. Both sizes must accommodate the page headers implied by the value count and offsets, including when the writer omits page counts. Each dictionary header needs at least 13 bytes. A required data header needs at least 17 bytes, or 21 for an explicitly counted V2 page. Supplied counts must account for the required page roles, and all counted headers must fit. Dictionary and data headers must also fit before and after the first data offset respectively. For an empty dictionary-only chunk, the entire stored region belongs to the dictionary.
 
@@ -84,7 +103,7 @@ static async Task ProjectAsync(Stream source, string finalPath, CancellationToke
 | Failure | Caller action |
 | --- | --- |
 | Argument error | Check the exact column names, distinct backing storage, stream capabilities and initial destination length and position. |
-| `ParquetPruneException.Error == InvalidFile` | Obtain a consistent, complete export from the source writer. |
+| `ParquetPruneException.Error == InvalidFile` | Obtain a consistent, complete export. Check widths, logical types, bounds and counts on discarded columns too. |
 | `UnsupportedProfile` | Use a reader that supports the declared feature, or export a file within this profile. |
 | `LimitExceeded` | Check the limits above. Split or reduce the source at its writer. |
 | Cancellation or stream I/O failure | Discard the staging output. Resolve the cancellation or storage error before retrying with a fresh destination. |

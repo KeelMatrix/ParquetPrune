@@ -11,7 +11,7 @@ internal static partial class FooterAdmissionTests
     private const int ControlSize = 64;
     private sealed record FooterCase(
         PhysicalType Type = PhysicalType.Int64, FieldRepetitionType? Repetition = FieldRepetitionType.Optional,
-        int? Width = null, Statistics? Stats = null, int Rows = 2, Encoding[]? Encodings = null,
+        int? Width = null, Statistics? Stats = null, long Rows = 2, Encoding[]? Encodings = null,
         PageEncodingStats[]? Pages = null, bool Dictionary = false, long? RawTotal = null,
         bool OmitCompressedTotal = false, long? CompressedTotal = null, short? LastOrdinal = 1, int Children = 2, int? LeafChildren = null,
         ColumnOrder[]? Orders = null, bool Nested = false, int Stored = 64, long? SubjectRaw = null,
@@ -38,7 +38,9 @@ internal static partial class FooterAdmissionTests
             schema.Add(new() { Name = "control", Type = PhysicalType.Int32, RepetitionType = FieldRepetitionType.Required });
             List<RowGroup> groups = [];
             int nextOffset = 4;
-            for (int g = 0; g < 2; g++)
+            // Use a single group when doubling the synthetic row count would overflow.
+            int firstGroup = Rows > long.MaxValue / 2 ? 1 : 0;
+            for (int g = firstGroup; g < 2; g++)
             {
                 List<ColumnChunk> columns = [];
                 for (int i = 0; i < 2; i++)
@@ -83,7 +85,7 @@ internal static partial class FooterAdmissionTests
             {
                 Version = 2,
                 Schema = schema,
-                NumRows = Rows * 2L,
+                NumRows = checked(Rows * groups.Count),
                 RowGroups = groups,
                 ColumnOrders = Orders
             });
@@ -102,8 +104,6 @@ internal static partial class FooterAdmissionTests
         byte[] file = test.File();
         foreach (string[] keep in new string[][] { ["control"], ["subject"], ["control", "subject"] })
         {
-            using var input = new MemoryStream(file);
-            using var output = new ObservedStream();
             bool subject = keep.Contains("subject");
             bool discardOnly = test.Type == PhysicalType.Int96 || test.Modern is LogicalType.DecimalType
                 or LogicalType.DateType or LogicalType.TimeType or LogicalType.TimestampType
@@ -111,14 +111,12 @@ internal static partial class FooterAdmissionTests
             var refusal = expected ?? (subject && discardOnly ? ParquetPruneError.UnsupportedProfile : null);
             if (refusal is not null)
             {
-                var error = await StreamTests.Throws<ParquetPruneException>(() => ParquetPruner.PruneAsync(input, output, keep));
-                string message = refusal == ParquetPruneError.InvalidFile ? "The Parquet file is malformed."
-                    : "The file uses an unsupported Parquet feature.";
-                StreamTests.Assert(error.Error == refusal && error.Message == message && error.InnerException == null
-                    && output.Writes == 0 && output.Length == 0);
+                await StreamTests.CheckRefusal(file, keep, refusal.Value);
                 continue;
             }
 
+            using var input = new MemoryStream(file);
+            using var output = new ObservedStream();
             await ParquetPruner.PruneAsync(input, output, keep);
             StreamTests.Assert(output.Writes > 0 && output.Length > 0);
             var bytes = output.ToArray();
@@ -127,7 +125,7 @@ internal static partial class FooterAdmissionTests
             var leaf = metadata.Schema[1];
             StreamTests.Assert(leaf.TypeLength == (subject ? test.Width : null)
                 && leaf.LogicalType == (subject ? test.Modern : null) && leaf.ConvertedType == (subject ? test.Legacy : null));
-            var group = metadata.RowGroups[1];
+            var group = metadata.RowGroups[^1];
             StreamTests.Assert(group.Columns.Count == keep.Length);
             var column = group.Columns[0].MetaData!;
             if (subject && test.Stored == 0)
@@ -256,6 +254,7 @@ internal static partial class FooterAdmissionTests
         await Check(basis with { Dictionary = true, Pages = [new(PageType.DictionaryPage, Encoding.Plain, 2), new(PageType.DataPage, Encoding.Plain, 1)] }, invalid);
         await CheckAnnotationsAndDomains(basis);
         await CheckLengths(basis);
+        await CheckWidthEvidence(basis);
         await CheckCardinality(basis);
         await CheckByteBudgets(basis);
         await CheckRequiredHeaders(basis);
