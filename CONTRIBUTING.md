@@ -13,7 +13,9 @@ python build/validate.py
 
 The large-file check needs approximately 2.2 GB of free temporary storage. Local validation writes package archives under `artifacts/` and installs the package in a temporary clean consumer. When developing without the package icon, use `python build/validate.py --local-iconless` for an explicitly iconless development archive.
 
-Run the Release tests and install the built package into a clean consumer on each supported platform. Record the OS edition, architecture, SDK, commit and package hash for each run. [Supported platforms](README.md#platform-support)
+The [CI workflow](.github/workflows/ci.yml) runs `python build/validate.py` on pushes and pull requests to `main`, including documentation changes. Manual runs use the same standard package. Each [supported platform](README.md#platform-support) builds and tests in Release, checks the package and symbols, and installs the package in a clean consumer. The **Package validation** check requires all three jobs to succeed.
+
+Record the OS edition, architecture, SDK, commit and package hash for each run.
 
 The 0.1.0 public API is in `PublicAPI.Shipped.txt`. Record subsequent public additions in `PublicAPI.Unshipped.txt` and promote the intended declarations when preparing a release. Dependency versions for the solution live in `Directory.Packages.props`. The isolated consumer pins the product version it installs.
 
