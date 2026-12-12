@@ -3,7 +3,7 @@ namespace KeelMatrix.ParquetPrune;
 /// <summary>Identifies the reason for a controlled file admission failure.</summary>
 public enum ParquetPruneError
 {
-    /// <summary>The file is malformed or internally inconsistent.</summary>
+    /// <summary>The file is malformed or contains contradictory declarations, such as an impossible distinct count.</summary>
     InvalidFile = 1,
     /// <summary>The file declares a feature outside the supported projection profile.</summary>
     UnsupportedProfile = 2,

@@ -46,11 +46,23 @@ Before writing, the library checks declarations for every retained and discarded
 
 Comparable legacy extrema are observed values and use signed physical order. Modern bounds use the declared type order, including unsigned byte order for binary and STRING. DECIMAL comparisons use the numeric coefficient. With a column order, each modern bound constrains its own side of the range. Only an explicit true exactness flag requires that endpoint to occur. Without a column order, modern endpoints supply no range or additional observations. An explicitly exact endpoint must still have a matching value field. For integer and byte storage, that endpoint must fit the width even without a declared order.
 
-A loose modern bound can extend outside the storage limit when enough legal values remain. For example, with one byte available and type order declared, the inclusive text range `ab` through `b` permits only `b`. A distinct count of two contradicts that range. The range `ab` through `az` permits no one-byte value.
+Loose binary and string bounds can enclose a value without either endpoint occurring. A loose modern bound can extend outside the storage limit when enough legal values remain. For example, with one byte available and type order declared, the inclusive text range `ab` through `b` permits only `b`. A distinct count of two contradicts that range. The range `ab` through `az` permits no one-byte value.
 
 Different observed values need separate non-null rows. A declared distinct count must accommodate those observations and fit the available rows and possible values, even if no bounds are present. A known positive non-null count requires at least one value. When the null count is absent, an optional column with no bounds and zero distinct values can be entirely null. Empty and known all-null groups cannot supply bounds or positive distinct counts.
 
-For FLOAT and DOUBLE, known NaNs occupy non-null slots. With a NaN count of zero, equal bounds at an ordinary nonzero value permit one distinct value. A zero interval can contain both signed zeros, and an omitted NaN count leaves room for NaNs. With an explicit NaN count, a NaN endpoint is malformed. With no NaN count, a NaN endpoint supplies no ordering evidence. Binary and string bounds can enclose a value without either endpoint occurring.
+### FLOAT and DOUBLE distinct counts
+
+Consider three non-null FLOAT values with usable bounds of 1 and the next representable FLOAT above 1. If the footer declares zero NaNs, there are only two possible values. A distinct count of three produces `InvalidFile` before any write, even if the caller drops the column. If the writer omitted the NaN count, a NaN could be the third value.
+
+For each column chunk, the library combines the following constraints.
+
+- Bounds use four bytes for FLOAT and eight for DOUBLE, regardless of the bit limit. The tightest usable lower and upper bounds define an inclusive range. A missing side extends to the corresponding infinity. For example, a lower bound of positive infinity leaves only positive infinity among non-NaN values.
+- Every observed extremum must fit that range. The library counts the representable values in the column's own format, including subnormal values and infinities. Both zero signs fit whenever the range includes zero. They can count as two distinct encodings but require only one observation.
+- An explicit `nan_count` rules out NaN endpoints. With no count, a NaN endpoint provides no observation or ordering evidence. The other bounds still apply. Any supplied endpoint requires a non-null row and, when the count is known, room for a non-NaN value.
+- Known NaNs occupy non-null rows. A positive count requires at least one distinct NaN. Each NaN row can add at most one distinct encoding. Remaining non-null rows can contribute only values in the range. With unknown `nan_count`, NaNs can still add distinct values up to the number of available rows and possible NaN encodings.
+- The declared bit limit caps the combined distinct count. Even when `distinct_count` is absent, the required observations and known NaNs must fit the available rows and codes.
+
+These checks detect contradictions in the footer. They do not verify that the pages contain the declared values.
 
 ## Chunk sizes and output
 
@@ -103,7 +115,7 @@ static async Task ProjectAsync(Stream source, string finalPath, CancellationToke
 | Failure | Caller action |
 | --- | --- |
 | Argument error | Check the exact column names, distinct backing storage, stream capabilities and initial destination length and position. |
-| `ParquetPruneException.Error == InvalidFile` | Obtain a consistent, complete export. Check widths, logical types, bounds and counts on discarded columns too. |
+| `ParquetPruneException.Error == InvalidFile` | Obtain a consistent, complete export. Check widths, logical types, bounds and counts on discarded columns too. For FLOAT and DOUBLE, compare the distinct count with the [available values and NaN count](#float-and-double-distinct-counts). |
 | `UnsupportedProfile` | Use a reader that supports the declared feature, or export a file within this profile. |
 | `LimitExceeded` | Check the limits above. Split or reduce the source at its writer. |
 | Cancellation or stream I/O failure | Discard the staging output. Resolve the cancellation or storage error before retrying with a fresh destination. |

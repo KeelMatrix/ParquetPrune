@@ -6,7 +6,8 @@ using KeelMatrix.ParquetPrune;
 internal static class LayoutTests
 {
     private sealed record Layout(string Writer, string Field, int? Width, int? Bits, bool Signed, string Form,
-        bool DiscardOnly = false, bool Invalid = false, Statistics? Bounds = null, string? OtherField = null);
+        bool DiscardOnly = false, bool Invalid = false, Statistics? Bounds = null, string? OtherField = null,
+        int? BoundsGroup = null);
 
     // Batch small writer files in one process. The Python checks read each
     // source and projection independently, including every retained chunk.
@@ -27,7 +28,10 @@ internal static class LayoutTests
                 await WriterFooterTests.ExpectMalformed(malformed, names[0], names[1]);
             }
             if (layout.Bounds != null)
-                file.RowGroups.Last(g => g.NumRows != 0).Columns[0].MetaData!.Statistics = layout.Bounds;
+            {
+                var group = layout.BoundsGroup is int index ? file.RowGroups[index] : file.RowGroups.Last(g => g.NumRows != 0);
+                group.Columns[0].MetaData!.Statistics = layout.Bounds;
+            }
             if (layout.Form != "writer" || layout.Width.HasValue || layout.Bounds != null)
                 bytes = WithDeclaration(bytes, start, file, layout);
             file = WriterFooterTests.Decode(bytes, out _);
@@ -49,6 +53,7 @@ internal static class LayoutTests
                 var result = await ParquetPruner.PruneAsync(input, destination, selection);
                 StreamTests.Assert(result == new ParquetPruneResult(file.NumRows, file.RowGroups.Count, names.Length, selection.Length,
                     input.Length, destination.Length));
+                StreamTests.Assert(destination.Position == result.OutputBytes && input.CanRead && destination.CanWrite);
                 var projected = destination.ToArray();
                 CheckMetadata(file, WriterFooterTests.Decode(projected, out _), selected, input.CopySeeks);
                 File.WriteAllBytes(output, projected);

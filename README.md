@@ -45,7 +45,9 @@ Reading the result with PyArrow yields the rows below.
 
 Supply separate backing storage, a readable seekable source containing a complete file at offset zero, and an empty writable seekable destination positioned at zero. Keep the source stable and grant the operation exclusive access to both positions. It reads the magic bytes, footer and selected compressed chunks, leaves both streams open, and finishes at the end of the destination.
 
-Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. For example, a three-bit date column with an exact maximum of 100 produces `InvalidFile` even when you keep only another column. Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) · [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
+Check the stream setup and selected names on an argument error. A file refusal leaves the destination empty. For example, a three-bit date column with an exact maximum of 100 produces `InvalidFile` even when you keep only another column. A FLOAT column bounded by 1 and the next FLOAT above it also fails if it declares three distinct values and zero NaNs. An omitted NaN count leaves room for a third value. [Floating-point count examples](docs/file-profile.md#float-and-double-distinct-counts)
+
+Obtain a consistent export on `InvalidFile`, use a reader that supports the feature on `UnsupportedProfile`, or supply a smaller file on `LimitExceeded`. Once copying begins, discard partial output on cancellation or a stream failure. Publish only after success. [Troubleshooting](docs/file-profile.md#troubleshooting) · [Staging and cleanup example](docs/file-profile.md#staging-and-cleanup)
 
 ## Privacy and security
 

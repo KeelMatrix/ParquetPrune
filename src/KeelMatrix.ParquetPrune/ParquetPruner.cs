@@ -16,6 +16,9 @@ public static class ParquetPruner
     /// <remarks>Before writing, the operation checks every column, including discarded columns, for consistent types,
     /// widths, statistics bounds and distinct counts. It verifies space for page headers. A loose bound can exceed
     /// the width when enough legal values remain. Contradictory widths produce <see cref="ParquetPruneError.InvalidFile"/>.
+    /// For FLOAT and DOUBLE, it checks the distinct count against representable values within all usable bounds,
+    /// possible NaNs and available non-null rows. An omitted NaN count leaves room for NaNs. An impossible count
+    /// produces <see cref="ParquetPruneError.InvalidFile"/> even for a discarded column.
     /// It preserves optional bit lengths and empty row groups. Columns with no pages contribute no body bytes.
     /// It copies selected compressed chunks without decoding their page contents.</remarks>
     /// <param name="source">A stable, readable and seekable stream containing a complete file at offset zero.</param>

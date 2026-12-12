@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text.Unicode;
 using EngineeredWood.Parquet;
@@ -123,13 +122,12 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
         if (stats.NullCount is < 0 || stats.NullCount > rows ||
             (required && stats.NullCount > 0))
             throw ParquetPruneException.Invalid();
-        long maxValues = rows - stats.NullCount.GetValueOrDefault();
+        long maxValues = checked(rows - stats.NullCount.GetValueOrDefault());
         if (stats.DistinctCount is < 0 || stats.DistinctCount > maxValues ||
             (emptyDomain && stats.DistinctCount > 0) ||
             (stats.DistinctCount == 0 && knownValues) ||
             stats.NanCount is < 0 || stats.NanCount > maxValues ||
-            (stats.NanCount.HasValue && field.Type is not (PhysicalType.Float or PhysicalType.Double)) ||
-            (stats.NanCount > 0 && stats.DistinctCount == 0))
+            (stats.NanCount.HasValue && field.Type is not (PhysicalType.Float or PhysicalType.Double)))
             throw ParquetPruneException.Invalid();
 
         CheckBound(stats.Min);
@@ -138,6 +136,11 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
         CheckBound(stats.MaxValue);
         if (stats.IsMinValueExact == true && stats.MinValue is null || stats.IsMaxValueExact == true && stats.MaxValue is null)
             throw ParquetPruneException.Invalid();
+        if (field.Type is PhysicalType.Float or PhysicalType.Double)
+        {
+            FloatingInterval.Validate(stats, wireBytes!.Value * 8, field.TypeLength, typeOrder, maxValues, knownValues);
+            return;
+        }
         if (integer != null)
         {
             integer.Validate(stats, typeOrder, maxValues);
@@ -168,22 +171,15 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
             return;
         }
 
-        // A bit budget limits the number of codes. It supplies neither a
-        // reduced-precision floating format nor an ordering for INT96.
-        int bits = field.Type == PhysicalType.Boolean ? 1 : field.TypeLength ?? wireBytes!.Value * 8;
-        long capacity = bits >= 63 ? long.MaxValue : 1L << bits;
-        if (stats.DistinctCount > capacity || observed + (stats.NanCount > 0 ? 1 : 0) > capacity)
-            throw ParquetPruneException.Invalid();
+        // INT96 has a code budget but no supported order.
+        int bits = field.Type == PhysicalType.Boolean ? 1 : field.TypeLength ?? 96;
+        if (bits < 63 && stats.DistinctCount > (1L << bits)) throw ParquetPruneException.Invalid();
 
         void CheckBound(byte[]? value)
         {
             if (value is null) return;
             token.ThrowIfCancellationRequested();
-            if (stats.NanCount > 0 && stats.DistinctCount == 1) throw ParquetPruneException.Invalid();
-            if (emptyDomain || (wireBytes.HasValue && wireBytes != value.Length) || maxValues == 0 || stats.DistinctCount == 0 ||
-                (stats.NanCount.HasValue && (stats.NanCount == maxValues ||
-                (field.Type == PhysicalType.Float && float.IsNaN(BinaryPrimitives.ReadSingleLittleEndian(value))) ||
-                (field.Type == PhysicalType.Double && double.IsNaN(BinaryPrimitives.ReadDoubleLittleEndian(value))))))
+            if (emptyDomain || (wireBytes.HasValue && wireBytes != value.Length) || maxValues == 0 || stats.DistinctCount == 0)
                 throw ParquetPruneException.Invalid();
             if (annotation is LogicalType.StringType) ValidateText(value, token);
         }
@@ -222,7 +218,7 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
         for (int i = 0; i < observations.Length; i++)
         {
             var value = observations[i];
-            if (value == null || IsNaN(value, type)) continue;
+            if (value == null) continue;
             if (Order(value, stats.Min, false) < 0 || Order(value, stats.Max, false) > 0 ||
                 Order(value, lower, true) < 0 || Order(value, upper, true) > 0)
                 throw ParquetPruneException.Invalid();
@@ -231,28 +227,13 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
                 if (Order(value, previous, true) == 0) { seen = true; break; }
             if (!seen) distinct++;
         }
-        long nans = stats.NanCount.GetValueOrDefault();
-        if (distinct > slots - nans || stats.DistinctCount < distinct + (nans > 0 ? 1 : 0))
-            throw ParquetPruneException.Invalid();
+        if (distinct > slots || stats.DistinctCount < distinct) throw ParquetPruneException.Invalid();
 
-        if (type is PhysicalType.ByteArray or PhysicalType.FixedLenByteArray || stats.DistinctCount is not > 1) return distinct;
-        bool floating = type is PhysicalType.Float or PhysicalType.Double;
-        if (floating && !stats.NanCount.HasValue) return distinct;
-        byte[]? singleton = null;
-        if (Order(stats.Min, stats.Max, false) == 0) singleton = stats.Min;
-        else if (Order(lower, upper, true) == 0) singleton = lower;
-        else if (Order(stats.Min, upper, true) == 0) singleton = upper;
-        else if (Order(lower, stats.Max, true) == 0) singleton = lower;
-        else if (type == PhysicalType.Boolean)
-        {
-            if (Order(stats.Min, [1], false) == 0 || Order(lower, [1], true) == 0) singleton = [1];
-            else if (Order(stats.Max, [0], false) == 0 || Order(upper, [0], true) == 0) singleton = [0];
-        }
-        if (singleton == null) return distinct;
-        // TYPE_ORDER does not distinguish the two signs of zero. Each NaN slot
-        // can supply at most one additional distinct value.
-        int ordinaryCapacity = floating && FloatingValue(singleton, type) == 0 ? 2 : 1;
-        if (stats.DistinctCount - nans > ordinaryCapacity) throw ParquetPruneException.Invalid();
+        // A lower bound of true or an upper bound of false leaves only one Boolean.
+        if (type == PhysicalType.Boolean && stats.DistinctCount > 1 &&
+            (Order(stats.Min, [1], false) == 0 || Order(lower, [1], true) == 0 ||
+            Order(stats.Max, [0], false) == 0 || Order(upper, [0], true) == 0))
+            throw ParquetPruneException.Invalid();
         return distinct;
     }
 
@@ -262,10 +243,6 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
         {
             case PhysicalType.Boolean:
                 return (min[0] & 1).CompareTo(max[0] & 1);
-            case PhysicalType.Float:
-                return CompareFloating(BinaryPrimitives.ReadSingleLittleEndian(min), BinaryPrimitives.ReadSingleLittleEndian(max));
-            case PhysicalType.Double:
-                return CompareFloating(BinaryPrimitives.ReadDoubleLittleEndian(min), BinaryPrimitives.ReadDoubleLittleEndian(max));
             case PhysicalType.ByteArray or PhysicalType.FixedLenByteArray:
                 return typeOrder ? min.SequenceCompareTo(max)
                     : MemoryMarshal.Cast<byte, sbyte>(min).SequenceCompareTo(MemoryMarshal.Cast<byte, sbyte>(max));
@@ -273,13 +250,4 @@ internal sealed class ColumnDeclarations(SchemaElement field, LogicalType? annot
                 return null;
         }
     }
-
-    private static double FloatingValue(ReadOnlySpan<byte> value, PhysicalType type) => type == PhysicalType.Float
-        ? BinaryPrimitives.ReadSingleLittleEndian(value) : BinaryPrimitives.ReadDoubleLittleEndian(value);
-
-    private static bool IsNaN(ReadOnlySpan<byte> value, PhysicalType type) =>
-        type is PhysicalType.Float or PhysicalType.Double && double.IsNaN(FloatingValue(value, type));
-
-    private static int? CompareFloating(double min, double max) =>
-        double.IsNaN(min) || double.IsNaN(max) ? null : min.CompareTo(max);
 }

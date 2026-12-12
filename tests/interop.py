@@ -15,6 +15,7 @@ import tempfile
 from itertools import product
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,13 +48,15 @@ def chunk_digest(stream, metadata):
 
 
 def same_values(left, right):
-    for a, b in zip(left.to_pylist(), right.to_pylist(), strict=True):
-        if isinstance(a, float) and isinstance(b, float):
-            if struct.pack("!d", a) != struct.pack("!d", b):
-                return False
-        elif a != b:
-            return False
-    return True
+    if pa.types.is_floating(left.type):
+        # Compare the validity mask and the native bytes, including NaN payloads and signed zeros.
+        bits = pa.uint32() if left.type == pa.float32() else pa.uint64()
+        return left.combine_chunks().view(bits).equals(right.combine_chunks().view(bits))
+    return left.equals(right)
+
+
+def same_table(left, right):
+    return left.schema.equals(right.schema) and all(same_values(left[n], right[n]) for n in left.column_names)
 
 
 def check(source, output, names, hashes=None):
@@ -218,18 +221,102 @@ def layouts(directory):
     print("12 V2 RLE projections and four independent integer references passed", flush=True)
 
 
+def adjacent_pair(directory):
+    # Insert only distinct_count and nan_count into the pinned writer's statistics.
+    # The files differ by one byte and have identical, readable pages.
+    adjacent = struct.unpack("<f", bytes.fromhex("0100803f"))[0]
+    table = pa.table({"x": pa.array([1, adjacent, adjacent], pa.float32()), "id": [1, 2, 3]})
+    writer = directory / "adjacent.writer"
+    pq.write_table(table, writer, store_schema=False, use_dictionary=False)
+    raw = writer.read_bytes()
+    start = len(raw) - 8 - struct.unpack("<I", raw[-8:-4])[0]
+    footer = raw[start:-8]
+    stats = bytes.fromhex("18040100803f18040000803f160028040100803f18040000803f111100")
+    assert footer.count(stats) == 1
+    for count, digest in [(2, "55aca215008521a3eb13e592ffc152976e995352a22e8e9884873367cc8bc43d"),
+                          (3, "3673c3578ba3ae70e1917ad07c2583bae0727eb0313c241119f11986b8b0ceef")]:
+        counted = stats[:14] + bytes([0x16, 2 * count, 0x18]) + stats[15:-1] + bytes.fromhex("160000")
+        modified = footer.replace(stats, counted)
+        data = raw[:start] + modified + struct.pack("<I", len(modified)) + b"PAR1"
+        assert len(data) == 433 and hashlib.sha256(data).hexdigest() == digest
+        path = directory / f"float{count}.writer"
+        path.write_bytes(data)
+        yield path, table, count
+
+
+def floating_cases(add):
+    for typ, bits, one, sign, inf in [(pa.float32(), pa.uint32(), 0x3f800000, 1 << 31, 0x7f800000),
+                                      (pa.float64(), pa.uint64(), 0x3ff0000000000000, 1 << 63, 0x7ff0000000000000)]:
+        def encoded(value):
+            return base64.b64encode(value.to_bytes(typ.byte_width, "little")).decode("ascii")
+
+        def bounds(low, high, count, nans, nulls=0):
+            stats = dict(DistinctCount=count, NullCount=nulls, NanCount=nans)
+            if low is not None:
+                stats.update(Min=encoded(low), MinValue=encoded(low), IsMinValueExact=True)
+            if high is not None:
+                stats.update(Max=encoded(high), MaxValue=encoded(high), IsMaxValueExact=True)
+            return stats
+
+        def table(values):
+            return pa.table({"x": pa.array(values, bits).view(typ), "id": list(range(1, len(values) + 1))})
+
+        # Each closed list contains every possible non-NaN encoding and one repeat.
+        normal = sign - inf
+        for codes in ([one, one + 1], [one - 1, one], [one, one + 1, one + 2],
+                      [one, one + 1, one + 2, one + 3, one + 4], [inf - 1, inf], [inf],
+                      [1, 2], [normal - 1, normal], [sign, 0, 1], [sign | 1, sign, 0, 1], [sign, 0]):
+            for window in (codes, [n ^ sign for n in reversed(codes)]):
+                data = table([*window, window[-1]])
+                low = None if window == [sign | inf] else window[0]
+                high = None if window == [inf] else window[-1]
+                for invalid in (False, True):
+                    stats = bounds(low, high, len(window) + int(invalid), 0)
+                    add(data, [len(data)], 3, invalid=invalid, bounds=stats, store_schema=False, use_dictionary=False)
+
+        nan = inf | (normal >> 1) | 1
+        for payloads, declared in [([nan], None), ([nan], 1), ([nan, nan], 2), ([nan, nan + 1], 2)]:
+            values = [one, one + 1, *payloads]
+            if declared is not None:
+                values.append(one)
+            data = table(values)
+            distinct = len(set(values))
+            add(data, [len(data)], typ.bit_width, bounds=bounds(one, one + 1, distinct, declared), use_dictionary=False)
+            if len(set(payloads)) == len(payloads):
+                # The missing-count twin is feasible with a NaN. Explicit zero rules that out.
+                excess = distinct if declared is None else distinct + 1
+                add(data, [len(data)], typ.bit_width, invalid=True,
+                    bounds=bounds(one, one + 1, excess, declared or 0), use_dictionary=False)
+
+        groups = [0, 2, 0, 0, 4, 0]
+        mixed = table([one, one, one, None, one + 1, one + 1])
+        mixed = mixed.add_column(1, "flag", pa.array([True, False] * 3))
+        for group, stats, invalid in [(4, bounds(one, one + 1, 2, 0, 1), False),
+                                      (4, bounds(one, one + 1, 3, 0, 1), True),
+                                      (4, bounds(one, one + 1, 4, 0, 1), True),
+                                      (1, bounds(one, one, 2, 0), True),
+                                      (3, bounds(None, None, 1, 0), True)]:
+            add(mixed, groups, None, bounds=stats, group=group, invalid=invalid, use_dictionary=["id"])
+
+
 def widths(directory):
     cases, references = [], []
 
-    def add(table, groups, width, *, discard=False, invalid=False, bounds=None, other=None, **options):
+    def add(table, groups, width, *, discard=False, invalid=False, bounds=None, other=None, group=None, **options):
         writer = directory / f"{len(cases)}.writer"
         write_groups(writer, table, groups, store_decimal_as_integer=True, **options)
         cases.append(dict(Writer=writer.name, Field="x", Form="writer", Width=width, OtherField=other,
-                          DiscardOnly=discard, Invalid=invalid, Bounds=bounds))
+                          DiscardOnly=discard, Invalid=invalid, Bounds=bounds, BoundsGroup=group))
         if pa.types.is_duration(table["x"].type) and not options.get("store_schema", True):
             table = table.set_column(0, "x", table["x"].cast(pa.int64()))
         references.append((table, groups))
 
+    for path, table, count in adjacent_pair(directory):
+        cases.append(dict(Writer=path.name, Field="x", Form="writer", Width=None, OtherField=None,
+                          Invalid=count == 3, DiscardOnly=False))
+        references.append((table, [3]))
+
+    floating_cases(add)
     types = [pa.date32(), pa.time32("ms"), pa.time64("us"), pa.timestamp("us"),
              pa.decimal128(9, 0), pa.decimal128(18, 0)]
     for typ, arrow in product(types + [pa.int64(), pa.duration("us")], [False, True]):
@@ -286,7 +373,7 @@ def widths(directory):
             if case["OtherField"]:
                 assert before.schema.column(2).length == 3
             if not case["Invalid"]:
-                assert before.read().equals(table), case
+                assert same_table(before.read(), table), case
         for mask in range(1, 1 << len(table.column_names)):
             names = [name for i, name in enumerate(table.column_names) if mask & (1 << i)]
             if case["Invalid"]:
@@ -305,8 +392,8 @@ def widths(directory):
                 if name == "flag":
                     continue
                 target = table[name][0].as_py()
-                rows = [row for row in table.select(names).to_pylist() if row[name] == target]
-                assert pq.read_table(output, filters=[(name, "=", target)]).to_pylist() == rows
+                rows = table.select(names).filter(pc.equal(table[name], table[name][0]))
+                assert same_table(pq.read_table(output, filters=[(name, "=", target)]), rows), (case, name)
                 filters_checked += 1
     assert cells == decoded
     print(f"{len(cases)} width files, {projections} projections, {malformed} malformed and {unsupported} unsupported "

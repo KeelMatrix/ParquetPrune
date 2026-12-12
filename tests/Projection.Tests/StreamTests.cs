@@ -58,6 +58,35 @@ internal static class StreamTests
     {
         private readonly int footer = bytes.Length - 8 - System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(bytes.Length - 8));
 
+        public override long Position
+        {
+            get => base.Position;
+            set
+            {
+                Assert(value < 4 || value >= footer);
+                base.Position = value;
+            }
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            long position = base.Seek(offset, origin);
+            Assert(position < 4 || position >= footer);
+            return position;
+        }
+
+        public override int ReadByte()
+        {
+            CheckRead(1);
+            return base.ReadByte();
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+        {
+            CheckRead(count);
+            return base.ReadAsync(buffer, offset, count, token);
+        }
+
         public override int Read(Span<byte> buffer)
         {
             CheckRead(buffer.Length);
