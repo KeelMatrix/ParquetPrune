@@ -61,37 +61,59 @@ def finalized_readme(text, source, *, root=False):
 def release_tag(tag, changelog=ROOT / "CHANGELOG.md", version=VERSION):
     require(re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag) and tag == "v" + version,
             "Tag and project version must match.")
-    headings = changelog.read_text(encoding="utf-8").splitlines()
+    visible = re.sub(r"<!--.*?-->", "", changelog.read_text(encoding="utf-8"), flags=re.S)
+    headings = [line.rstrip() for line in visible.splitlines()]
     target = "## [" + version + "]"
     entries = [i for i, heading in enumerate(headings) if heading == target or heading.startswith(target + " ")]
     require(len(entries) == 1, "The changelog must have one entry for the tag.")
     start = entries[0]
     match = re.fullmatch(re.escape(target) + r" - (\d{4}-\d{2}-\d{2})", headings[start])
     require(match and date.fromisoformat(match[1]) <= date.today(), "Finalize the changelog date before tagging.")
-    stop = next((i for i in range(start + 1, len(headings)) if re.match(r"^## \[(?:Unreleased|\d+\.\d+\.\d+[^\]]*)\]", headings[i])), len(headings))
-    release_notes = re.sub(r"<!--.*?-->", "", "\n".join(headings[start + 1:stop]), flags=re.S).strip()
-    require(release_notes and not re.search(r"\b(planned|unreleased|TBD|TODO|not yet published)\b", release_notes, re.I),
-            "Finalize the release notes before tagging.")
-    if version == "0.1.0":
-        lines = [line.strip() for line in release_notes.splitlines() if line.strip()]
-        require(lines[0] == "### Added" and len(lines) > 1 and
-                not any(line.startswith("#") for line in lines[1:]) and
-                re.search(r"^[-*+]\s+[^\n]*\w", release_notes, re.M) and
-                not re.search(r"^[-*+][^\w\n]*$", release_notes, re.M),
+    lines = []
+    for line in headings[start + 1:]:
+        if re.match(r"^## \[(?:Unreleased|\d+\.\d+\.\d+[^\]]*)\]", line):
+            break
+        if line:
+            lines.append(line.strip())
+    require(lines, "Finalize the release notes before tagging.")
+    first = version == "0.1.0"
+    if first:
+        require(lines[0] == "### Added" and len(lines) > 1,
                 "The first release needs one Added section containing capability bullets.")
-        bullets = []
-        for line in lines[1:]:
-            if re.match(r"^[-*+]\s+", line):
-                bullets.append(line[2:].strip())
-            elif bullets:
-                bullets[-1] += " " + line
-        require(re.match(r"^[-*+]\s+", lines[1]), "Start the Added section with a capability bullet.")
-        history = (r"\b(now|no longer|previously|formerly|used to|fixes|corrected|resolved|addressed|"
-                   r"this removes|changed from)\b|\bfixed\s+(?:an?|the)\s+(?:error|bug|failure|issue|defect)\b|"
-                   r"(?:^|\bwas |\bwe |\bthis release )fixed\b(?![- ](?:width|size|length|limits?)\b)")
-        for bullet in bullets:
-            plain = re.sub(r"(\*{1,2}|_{1,2})(\S(?:.*?\S)?)\1", r"\2", bullet)
-            require(not re.search(history, plain, re.I), "Describe first-release capabilities without remediation history.")
+        lines = lines[1:]
+
+    status = (r"\b(planned|unreleased|tbd|todo|unpublished|pending publication|"
+              r"not (?:yet )?(?:been )?(?:published|released))\b")
+    # Exempt only the technical use, so "fixed-width counts were fixed" still fails.
+    history = (r"\b(now|no longer|previously|formerly|used to|fixes|corrected|resolved|addressed|"
+               r"this removes|changed from|fixed(?![- ](?:width|size|length|limits?)\b))\b")
+    for item in release_items(lines, first):
+        require(not re.search(status, item), "Finalize the release notes before tagging.")
+        if first:
+            require(not re.search(history, item), "Describe first-release capabilities without remediation history.")
+
+
+def release_items(lines, first):
+    # Identify list markers before removing emphasis. A phrase can wrap inside
+    # an item but must never continue across a bullet or heading.
+    items = []
+    for line in lines:
+        bullet = re.match(r"^[-*+](?:\s+|$)", line)
+        if bullet:
+            content = line[bullet.end():]
+            if first:
+                require(re.search(r"[^\W_]", content), "Each capability bullet needs text.")
+            items.append([content])
+        elif not items or line.startswith("#"):
+            require(not first, "Only capability bullets are allowed under Added.")
+            items.append([line])
+        else:
+            items[-1].append(line)
+
+    for item in items:
+        # Match paired delimiters outside words, keeping identifiers such as fixed_width intact.
+        text = re.sub(r"(?<!\w)(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", " ".join(item))
+        yield " ".join(text.casefold().split())
 
 
 def ignore_rules(rules):
